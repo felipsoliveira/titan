@@ -198,9 +198,13 @@ def start_chatgpt_login(account, *, on_connected, open_browser=webbrowser.open, 
             if not first and claims["sub"]!=old.get("subject"):raise ValueError("ID token identity differs from selected account")
             scopes=(tokens.get("scope") or "").split(); now=time.time()
             record={"email":claims.get("email",old.get("email","")),"issuer":claims["iss"],"subject":claims["sub"],"client_id":client,"ext_agent_host_id":host,"id_token":tokens["id_token"],"access_token":tokens["access_token"],"refresh_token":tokens.get("refresh_token",""),"scopes":scopes,"expires_at":now+int(tokens.get("expires_in",0)),"saved_at":now,"needs_sign_in":False}
-            account._write(record);login.state="connected"
+            account._write(record)
+            # `connected` means the copilot has its model, so it is published after `on_connected`, not before: a panel
+            # polling in between would otherwise see an account with nothing behind it. A callback that fails has
+            # already marked the attempt failed.
             try:on_connected()
             except Exception:pass
+            if login.state=="pending":login.state="connected"
         except Exception as exc:login.state="failed";login.error=_safe_error(exc)
     threading.Thread(target=run,daemon=True,name="chatgpt-login").start()
     try:open_browser(url)

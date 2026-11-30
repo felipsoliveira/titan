@@ -448,6 +448,36 @@ def test_chatgpt_sign_in_through_the_sidecar_then_a_turn_uses_the_plan(tmp_path)
         stub.close()
 
 
+def test_a_sign_in_is_not_connected_until_the_copilot_has_its_model(tmp_path):
+    """`connected` used to be published before the model list was fetched, so a panel polling at that moment saw a
+    connected account with no model behind it. Slowing the second call down makes the old order fail every time."""
+    stub = OpenAIStub()
+    try:
+        sidecar = Sidecar(emit=lambda line: None)
+        sidecar._chatgpt_urls = {"auth_base": stub.base, "api_base": stub.base}
+        sidecar._open_browser = chatgpt_browser(stub)
+        original = sidecar._use_chatgpt
+
+        def slow(model=""):
+            time.sleep(0.6)
+            return original(model)
+
+        sidecar._use_chatgpt = slow
+        login_id = rpc(sidecar, "copilot.login", provider="chatgpt").result["login_id"]
+        seen = []
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = rpc(sidecar, "copilot.login_status", login_id=login_id).result
+            seen.append((state["state"], state["status"]["provider"]))
+            if state["state"] != "pending":
+                break
+            time.sleep(0.02)
+        assert state["state"] == "connected", state
+        assert all(provider == "chatgpt" for name, provider in seen if name == "connected"), seen
+    finally:
+        stub.close()
+
+
 def test_a_saved_chatgpt_account_can_be_reused_without_signing_in_again(tmp_path):
     stub = OpenAIStub()
     try:

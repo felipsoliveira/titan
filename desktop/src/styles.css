@@ -1716,3 +1716,7 @@ html.knot-resizing iframe { pointer-events: none; }
 .series .line { stroke: var(--blue); stroke-width: 1.6; }
 .series .dot { fill: var(--blue); stroke: var(--white); stroke-width: 1.5; }
 .series text { font: 11px ui-monospace, Menlo, monospace; fill: var(--muted); }
+
+.cp-check { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; color: var(--muted); line-height: 1.35; cursor: pointer; }
+.cp-check input { margin-top: 2px; accent-color: var(--blue); }
+.cp-check input:disabled + * , .cp-check:has(input:disabled) { opacity: .6; cursor: not-allowed; }

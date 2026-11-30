@@ -87,6 +87,12 @@ export interface CopilotStatus {
   model: string | null;
   tools: string[];
   messages: number;
+  /** The key is in the system keychain at the user's request (never the key itself). */
+  remembered?: boolean;
+  /** A system keychain exists on this computer, so "remember" can work. */
+  keychain?: boolean;
+  /** Present when remembering was asked for and could not be done. */
+  remember_note?: string;
 }
 
 export interface MemoryEntry {
@@ -103,6 +109,8 @@ export interface CopilotConfig {
   model: string;
   base_url: string;
   api_key: string;
+  /** Keep the key in the system keychain. Off unless the user asks for it. */
+  remember?: boolean;
 }
 
 export interface LoginState {

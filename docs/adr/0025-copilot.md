@@ -54,13 +54,21 @@ count.
   the measured atoms stated in the result. The interface gets the whole series and draws it under the viewport; the model
   gets its first 200 values.
 
+- Key persistence: the connect form has a "remember" box, off by default. Only a key the user typed is saved, and only in
+  the system keychain (`copilot/keystore.py`, the optional `keychain` extra); `connection.json` holds the provider, model
+  and base URL and never the key. Disconnect forgets both. With no usable keychain the key lasts for the session and the
+  reply says so; there is no plaintext fallback.
+- Validated against the real ChatGPT Responses route with a signed-in account (token refresh, a tool call and its result
+  returned, and a whole Knot turn with `command_script` and `undo` against a protein). The OpenAI chat-completions and
+  Anthropic adapters have still only been run against local servers that mimic their wire format.
+
 ## Not done
 
 - Literature/RAG (Camada B of the master prompt). The copilot says it has none.
 - `expected_revision` conflict detection; a revision counter is returned. It would also need the interface's own
   selection changes to move the counter, which today only tool calls do.
-- Key persistence (OS keychain); the key is entered per session. Needs a dependency (`keyring`) that is not installed.
 - H-bond series over a trajectory.
-- Validation against the real OpenAI/Anthropic APIs: the adapters are tested
-  against local HTTP servers that mimic the documented wire format.
+- The OpenAI chat-completions and Anthropic adapters against the real APIs: they need an API key (an Anthropic
+  subscription login cannot be used by a third-party app), and have only been run against local servers that mimic the
+  documented wire format.
 - The cartoon is hollow where a section plane cuts it (no cap).
