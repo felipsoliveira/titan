@@ -179,6 +179,18 @@
     .selection-tag[hidden] { display: none; }
     .selection-tag .tag-note { opacity: .85; font-weight: 500; }
 
+    /* The wheel cuts the front of the structure away (a section, as in PyMOL). Without a mark, a cut left behind
+       looks exactly like a protein that is not there, so while any of it is cut this says so and undoes it. */
+    .slab-chip {
+      position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px;
+      background: rgba(22, 32, 51, .88); color: #fff; border: 0; cursor: pointer;
+      font: 600 11.5px/1 inherit; letter-spacing: .01em; box-shadow: 0 2px 10px rgba(22, 32, 51, .25);
+    }
+    .slab-chip[hidden] { display: none; }
+    .slab-chip:hover, .slab-chip:focus-visible { background: #2f6fed; outline: none; }
+    .slab-chip .slab-note { opacity: .75; font-weight: 500; }
+
     .axis-gizmo {
       position: absolute; right: 18px; bottom: 18px; width: 62px; height: 62px;
       z-index: 5; pointer-events: none; opacity: .85;
@@ -547,6 +559,8 @@
        from the molecule and back. Distinct from the Labels tool, which names
        every atom of the selection and answers a different question. -->
   <div id="selectionTag" class="selection-tag" aria-live="polite" hidden></div>
+  <button id="slabChip" class="slab-chip" type="button" hidden data-testid="slab-chip"
+          title="Roll the wheel back to bring it back, or click"></button>
   <svg id="axisGizmo" class="axis-gizmo" viewBox="-30 -30 60 60" aria-hidden="true">
     <line id="gizmoX" x1="0" y1="0" x2="20" y2="0" stroke="#c0504d" stroke-width="1.8" />
     <line id="gizmoY" x1="0" y1="0" x2="0" y2="-20" stroke="#37a37a" stroke-width="1.8" />
@@ -885,7 +899,16 @@ window.TitanGL = (() => {
     // the sphere's silhouette under perspective, because the widest part of a
     // sphere seen from a finite distance projects outside the tangent square.
     vec3 offset = vec3(quad * r * 1.08, 0.0);
-    gl_Position = uProjection * vec4(centreView.xyz + offset, 1.0);
+    /* **The quad lies behind the sphere, not through its middle.** A section plane (the slab) is the projection's
+       near plane, and a billboard through the centre is dropped whole the moment the centre is in front of it,
+       although the sphere's far cap is still behind the plane and should be drawn. Placed one radius back it is
+       dropped only when the whole sphere is cut. It is widened by the ratio of depths so it covers exactly the
+       pixels it did before; the fragment stage solves the sphere itself and does not care where the quad is.
+       Orthographic projections do not scale with depth, so there the ratio is one. */
+    float quadBack = r * 1.08;
+    float depthC = max(-centreView.z, 1e-3);
+    float widen = uProjection[2][3] != 0.0 ? (depthC + quadBack) / depthC : 1.0;
+    gl_Position = uProjection * vec4((centreView.xy + offset.xy) * widen, centreView.z - quadBack, 1.0);
 
     vColour = colour;
     vPick = pick;
@@ -925,6 +948,10 @@ window.TitanGL = (() => {
   uniform vec3 uFocusColour;
   uniform float uAmbient;
   uniform int uFlat;
+  //: Distance from the camera to the front section plane, 0 for none. The projection's near plane cuts everything
+  //: made of real triangles; these impostors write their own depth, which the hardware clamps rather than clips, so
+  //: they have to be cut here.
+  uniform float uSlabNear;
 
   out vec4 fragColour;
 
@@ -950,6 +977,10 @@ void main() {
 
     float zOffset = sqrt(max(limit - squared, 0.0)) * vRadius;
     vec3 surface = vCentreView + vec3(vQuad * vRadius, zOffset);
+
+    // The section. A halo is a flat marker at its atom's centre, so it goes with the centre; an atom is cut where
+    // its own surface crosses the plane, which is what makes it a section through the sphere and not a pop.
+    if (uSlabNear > 0.0 && (uHaloPass > 0 ? -vCentreView.z : -surface.z) < uSlabNear) discard;
 
     // True depth, so spheres occlude one another exactly and no CPU sort is
     // needed. This is the whole reason the old renderer had to depth-sort
@@ -1276,7 +1307,11 @@ void main() {
     float r = radius * uRadiusScale + uProbe;
     vec4 centreView = uView * vec4(centre, 1.0);
     vec3 offset = vec3(quad * r * 1.08, 0.0);
-    gl_Position = uProjection * vec4(centreView.xyz + offset, 1.0);
+    // Behind the sphere and widened to the same pixels: see the sphere pass, which has the reasoning.
+    float quadBack = r * 1.08;
+    float depthC = max(-centreView.z, 1e-3);
+    float widen = uProjection[2][3] != 0.0 ? (depthC + quadBack) / depthC : 1.0;
+    gl_Position = uProjection * vec4((centreView.xy + offset.xy) * widen, centreView.z - quadBack, 1.0);
     vCentreView = centreView.xyz;
     vRadius = r;
     vQuad = quad * 1.08;
@@ -1292,6 +1327,7 @@ void main() {
   in vec3 vColour;
 
   uniform mat4 uProjection;
+  uniform float uSlabNear;      // the front section plane, as in the sphere pass; 0 for none
 
   layout(location = 0) out vec4 fragDepth;   // view-space z, and the colour
   layout(location = 1) out vec4 fragColour;
@@ -1303,6 +1339,7 @@ void main() {
 
     float zOffset = sqrt(max(limit - squared, 0.0)) * vRadius;
     vec3 surface = vCentreView + vec3(vQuad * vRadius, zOffset);
+    if (uSlabNear > 0.0 && -surface.z < uSlabNear) discard;
 
     vec4 clip = uProjection * vec4(surface, 1.0);
     gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;
@@ -2460,7 +2497,7 @@ void main() {
       'uSelectColour', 'uHighlightColour', 'uFocusColour',
       'uAmbient', 'uFlat',
       'uHaloPass', 'uHaloPixels', 'uHaloFocusPixels', 'uHaloColour',
-      'uPixelA', 'uPixelB',
+      'uPixelA', 'uPixelB', 'uSlabNear',
     ]);
     const bondUniforms = uniforms(gl, bondProgram, [
       'uView', 'uProjection', 'uStyleBondRadius',
@@ -2483,7 +2520,7 @@ void main() {
     ]);
     const surfaceDepthUniforms = surfaceDepthProgram
       ? uniforms(gl, surfaceDepthProgram,
-                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale'])
+                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale', 'uSlabNear'])
       : null;
     const surfaceBlurUniforms = surfaceBlurProgram
       ? uniforms(gl, surfaceBlurProgram,
@@ -3141,6 +3178,9 @@ void main() {
       fov: Math.PI / 4,
       near: 1, far: 4000,
       clipNear: 0, clipFar: 1,
+      //: Distance from the camera to the front section plane, 0 for none. It is also the projection's near plane
+      //: (real triangles are cut by the hardware); the impostor shaders cut themselves with it. See `uSlabNear`.
+      slabNear: 0,
     };
 
     const viewMatrix = identity();
@@ -3304,7 +3344,11 @@ void main() {
       //: across a ribbon, or the shadow hugs the silhouette and reads as an
       //: outline rather than as occlusion.
       depthCueRadius: 14.0,
-      fogEnabled: true,
+      //: **Off.** Fog used to start at 1.4 radii and the camera opens at 2.6, so the far half of every structure was
+      //: drawn 40-80% of the way to the background from the first frame (a protein "that was not there"), and it
+      //: dissolved the whole thing as you zoomed out. Depth is read from occlusion and from the slab now (the wheel
+      //: moves a section plane, as in PyMOL). Still available: the `fog` command turns it on.
+      fogEnabled: false,
       fogNear: 40.0,
       fogFar: 140.0,
       fogColour: [0.976, 0.980, 0.988],
@@ -3371,7 +3415,21 @@ void main() {
       gl.viewport(0, 0, width, height);
     }
 
+    let slabUploaded = -1;
+    /** Hand the section plane to the two programs that draw their own depth. Per program state, so only on change. */
+    function uploadSlab() {
+      if (camera.slabNear === slabUploaded) return;
+      slabUploaded = camera.slabNear;
+      gl.useProgram(sphereProgram);
+      gl.uniform1f(sphereUniforms.uSlabNear, camera.slabNear);
+      if (surfaceDepthProgram) {
+        gl.useProgram(surfaceDepthProgram);
+        gl.uniform1f(surfaceDepthUniforms.uSlabNear, camera.slabNear);
+      }
+    }
+
     function updateMatrices(width, height) {
+      uploadSlab();
       const aspect = width / Math.max(height, 1);
       orbitView(viewMatrix, camera.yaw, camera.pitch, camera.distance, camera.focus);
       if (camera.projection === 'orthographic') {
@@ -5746,6 +5804,9 @@ window.TitanScene = (() => {
     width: 0, height: 0, dpr: 1,
     yaw: -0.34, pitch: 0.16, targetYaw: -0.34, targetPitch: 0.16,
     zoom: 1, targetZoom: 1,
+    //: How much of the structure's depth has been cut away from the front, 0..SLAB_MAX. A view, not an edit: it
+    //: moves the section plane and nothing else, and it is not remembered across a new structure.
+    slab: 0,
     dragging: false, moved: false, lastX: 0, lastY: 0,
     hovered: null, selected: null,
     // Development only. Non-zero makes the ribbon builder keep its frames and
@@ -6227,6 +6288,10 @@ window.TitanScene = (() => {
   //: overshoots on every event.
   const DOLLY_STEP = 1.1;
   const DOLLY_FINE = 1.02;
+  //: The wheel moves the front section plane, as it does in PyMOL: each notch takes this fraction of the structure's
+  //: depth, and the plane never reaches the far side (SLAB_MAX), so there is always something left to roll back from.
+  const SLAB_STEP = 0.04;
+  const SLAB_MAX = 0.96;
 
   //: How far the keyboard moves per press, as a fraction of the visible
   //: height. Proportional to distance for the same reason the drag is.
@@ -6318,6 +6383,35 @@ window.TitanScene = (() => {
     invalidate('camera');
   }
 
+  /**
+   * Move the front section plane through the structure. Positive `notches` cuts deeper (the wheel rolled away from
+   * you), negative brings the front back. Nothing is hidden or dimmed: the part in front of the plane is simply not
+   * there, and it is all there again at zero.
+   */
+  function slabCamera(notches) {
+    const next = Math.max(0, Math.min(SLAB_MAX, state.slab + notches * SLAB_STEP));
+    if (next === state.slab) return;
+    state.slab = next;
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** The chip that says part of the structure is cut away, and undoes it. Touches the DOM only when the number changes. */
+  let slabShown = -1;
+  function syncSlabChip() {
+    const percent = Math.round(state.slab * 100);
+    if (percent === slabShown) return;
+    slabShown = percent;
+    const chip = document.getElementById('slabChip');
+    if (!chip) return;
+    chip.hidden = percent === 0;
+    if (percent > 0) chip.innerHTML = `Section ${percent}% <span class="slab-note">· wheel back or click to restore</span>`;
+  }
+  document.getElementById('slabChip')?.addEventListener('click', () => {
+    state.slab = 0;
+    invalidate('camera');
+  });
+
   /** Translate along the view direction. Positive `amount` moves closer. */
   function dollyCamera(amount, fine) {
     const factor = Math.pow(fine ? DOLLY_FINE : DOLLY_STEP, amount);
@@ -6401,6 +6495,9 @@ window.TitanScene = (() => {
       yaw: Number(state.yaw.toFixed(4)),
       pitch: Number(state.pitch.toFixed(4)),
       zoom: Number(state.zoom.toFixed(4)),
+      //: The fraction of the structure's depth cut away from the front by the wheel; 0 is the whole structure.
+      slab: Number(state.slab.toFixed(4)),
+      fog_enabled: glReady ? !!engine.style.fogEnabled : false,
       // What the last gesture asked for, as opposed to where the smoothing has
       // reached this frame. The two differ for a few hundred milliseconds after
       // every interaction, and anything asserting on a gesture wants this one.
@@ -8805,7 +8902,35 @@ window.TitanScene = (() => {
    * and far planes are set from the same extent — a fixed near plane clipped
    * the front of a 90 Å box at every zoom past 3.
    */
+  //: The extent of the atoms along the line of sight, as the largest and smallest `forward . (atom - focus)`. Cached on
+  //: what it depends on, and sampled when there are very many atoms: it only has to say where the front and back of
+  //: the structure are, to a fraction of an angstrom, once per change of view.
+  let depthRangeCache = { key: '', low: 0, high: 0 };
+  const DEPTH_RANGE_SAMPLES = 20000;
+  function viewDepthRange(structure, focus) {
+    const atoms = structure.atoms || [];
+    const key = `${atoms.length}|${structure.label}|${state.yaw.toFixed(4)}|${state.pitch.toFixed(4)}|`
+      + `${focus[0].toFixed(3)},${focus[1].toFixed(3)},${focus[2].toFixed(3)}`;
+    if (depthRangeCache.key === key) return depthRangeCache;
+    const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+    const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+    // The third row of the view rotation: how far an atom lies from the focus along the camera's own axis.
+    const rx = cp * sy, ry = -sp, rz = cp * cy;
+    const stride = Math.max(1, Math.floor(atoms.length / DEPTH_RANGE_SAMPLES));
+    let low = Infinity, high = -Infinity;
+    for (let i = 0; i < atoms.length; i += stride) {
+      const a = atoms[i];
+      const d = rx * (a.x - focus[0]) + ry * (a.y - focus[1]) + rz * (a.z - focus[2]);
+      if (d < low) low = d;
+      if (d > high) high = d;
+    }
+    if (!(low <= high)) { const r = Math.max(structure.radius, 1); low = -r; high = r; }
+    depthRangeCache = { key, low, high };
+    return depthRangeCache;
+  }
+
   function drawGL() {
+    syncSlabChip();
     const structure = state.structure;
     if (!structure) {
       engine.draw(state.width, state.height);
@@ -8829,12 +8954,25 @@ window.TitanScene = (() => {
     engine.camera.projection = state.projection || 'perspective';
     engine.camera.near = Math.max(distance - extent * 3, 0.1);
     engine.camera.far = distance + extent * 4;
+    // The front section plane. The slab is a fraction of the depth the atoms really occupy along the line of sight
+    // (the bounding sphere's diameter is a loose upper bound, and measured against it the first few notches of the
+    // wheel cut nothing at all), so every notch removes something, at any zoom and from any side.
+    let plane = 0;
+    if (state.slab > 0) {
+      const range = viewDepthRange(structure, focus);
+      const front = Math.max(distance - range.high, 0);
+      const back = Math.max(distance - range.low, front);
+      plane = front + state.slab * (back - front);
+    }
+    engine.camera.slabNear = state.slab > 0 ? Math.max(plane, 0.1) : 0;
+    if (state.slab > 0) engine.camera.near = Math.max(engine.camera.near, engine.camera.slabNear);
 
     engine.draw(state.width, state.height);
   }
 
   /* ------------------------------------------------------------- load */
   function loadScene(scene) {
+    state.slab = 0;
     state.scene = scene;
     state.which = 'original';
     state.diagnosticsById = new Map(scene.diagnostics.map((d) => [d.id, d]));
@@ -9026,6 +9164,7 @@ window.TitanScene = (() => {
    * difference is entirely in objects the WebView never has to allocate.
    */
   function loadGeometry(payload) {
+    state.slab = 0;
     const decoded = window.TitanScene.decodeGeometry(payload);
     state.geometry = decoded;
 
@@ -10815,14 +10954,17 @@ window.TitanScene = (() => {
     applyQuality();
   });
 
-  canvas.addEventListener('wheel', (e) => {
+  const onWheel = (e) => {
     e.preventDefault();
 
     // A trackpad pinch arrives as a wheel event with `ctrlKey` set and no key
     // held — the browser synthesises it. The same branch therefore serves
-    // Ctrl-scroll and pinch, which is what the platform intends.
+    // Ctrl-scroll and pinch, which is what the platform intends. A pinch is a
+    // stream of small fractional deltas and wants the fine step; a real wheel
+    // notch is a whole hundred or so and takes the ordinary one.
     if (e.ctrlKey) {
-      dollyCamera(-e.deltaY / 40, true);
+      const notch = Math.abs(e.deltaY) >= 50;
+      dollyCamera(notch ? -e.deltaY / 100 : -e.deltaY / 40, !notch);
       return;
     }
     // A two-finger horizontal swipe pans rather than dollies. Checking which
@@ -10832,8 +10974,16 @@ window.TitanScene = (() => {
       panCamera(-e.deltaX, 0);
       return;
     }
-    dollyCamera(-e.deltaY / 100, false);
-  }, { passive: false });
+    // The plain wheel is the slab, not the zoom (PyMOL's mouse: the wheel takes things away, zoom is Ctrl-wheel or a
+    // pinch). Rolling away from you cuts deeper. `deltaMode` 1 is lines, which some platforms report instead of pixels.
+    // Without WebGL there is no section plane (the 2D fallback has no depth buffer to cut), so the wheel keeps zooming.
+    if (!glReady) { dollyCamera(-e.deltaY / 100, false); return; }
+    const rolled = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    slabCamera(-rolled / 100);
+  };
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  // The chip sits over the canvas; rolling the wheel while the pointer is on it must keep working.
+  document.getElementById('slabChip')?.addEventListener('wheel', onWheel, { passive: false });
 
   /**
    * Keyboard translation.
@@ -11453,6 +11603,7 @@ window.TitanScene = (() => {
       case 'view.reset':
         state.cameraTarget = null;
         state.cameraFocus = null;
+        state.slab = 0;
         state.targetZoom = 1;
         state.targetYaw = -0.34;
         state.targetPitch = 0.16;
@@ -13087,7 +13238,8 @@ window.TitanScene = (() => {
       // name in one object literal is silently shadowed by the later one. The
       // duplicate compiled, ran, returned undefined and moved nothing — which
       // read as five identical "different angles" in a capture.
-      setViewpoint: ({ yaw, pitch, zoom, pan } = {}) => {
+      setViewpoint: ({ yaw, pitch, zoom, pan, slab } = {}) => {
+        if (slab !== undefined) state.slab = Math.max(0, Math.min(SLAB_MAX, Number(slab)));
         if (yaw !== undefined) state.yaw = state.targetYaw = Number(yaw);
         if (pitch !== undefined) state.pitch = state.targetPitch = Number(pitch);
         if (zoom !== undefined) state.zoom = state.targetZoom = Number(zoom);
@@ -13745,12 +13897,15 @@ window.TitanScene = (() => {
         const dz = Number(params.dz) || 0;
         if (dx || dy) panCamera(dx, dy);
         if (dz) dollyCamera(dz, !!params.fine);
+        // `dslab` is the wheel's own step, so the shell's controls and a test cut exactly as a notch does.
+        if (Number(params.dslab)) slabCamera(Number(params.dslab));
         orbitEmit('camera_changed', cameraReport(), correlationId);
         return;
       }
 
       case 'reset_camera': {
         resetPan();
+        state.slab = 0;
         state.targetZoom = 1;
         state.targetYaw = -0.34;
         state.targetPitch = 0.16;
