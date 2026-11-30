@@ -177,6 +177,20 @@ class DepictionCache:
         return len(self._entries)
 
 
+#: Element colours of the 2D drawing, as RDKit wants them (red, green, blue in 0..1). `0` is the fallback for anything
+#: not listed; carbon is a slate rather than black.
+def _rgb(hex_colour: str) -> tuple[float, float, float]:
+    return tuple(int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))  # type: ignore[return-value]
+
+
+DEPICTION_PALETTE = {
+    0: _rgb("#3b4a5a"), 6: _rgb("#3b4a5a"), 1: _rgb("#7a8794"),
+    7: _rgb("#2f5bea"), 8: _rgb("#e03131"), 9: _rgb("#2f9e44"), 15: _rgb("#e8590c"),
+    16: _rgb("#b08900"), 17: _rgb("#2f9e44"), 35: _rgb("#a61e4d"), 53: _rgb("#7048e8"),
+    26: _rgb("#d9480f"), 12: _rgb("#2b8a3e"), 30: _rgb("#5c7080"), 20: _rgb("#5c7080"),
+}
+
+
 def _rdkit():
     """Import RDKit, or return None. Absence is reported, never fatal."""
     try:
@@ -466,7 +480,13 @@ def depict(
         options = drawer.drawOptions()
         options.addAtomIndices = False
         options.explicitMethyl = True
-        options.bondLineWidth = 1
+        # RDKit's own default is a 1 px line in pure black, which in a 290 px panel reads as a faint pencil sketch. Heavier
+        # bonds, a dark slate for carbon and the usual colours for the rest make it legible at a glance.
+        options.bondLineWidth = 2.2
+        options.baseFontSize = 0.62
+        options.padding = 0.12
+        options.multipleBondOffset = 0.16
+        options.updateAtomPalette(DEPICTION_PALETTE)
         # The tag every SVG element gets, which is what the mapping rides on.
         options.includeAtomTags = True
 
