@@ -11,7 +11,7 @@
  * depends on a structure or claims anything about one.
  *
  * It is cheap by construction. Nothing but the moon is ever repainted; it moves
- * at 12 fps (full rate while dragged), and `prefers-reduced-motion` stops
+ * at 30 fps (full rate while dragged), and `prefers-reduced-motion` stops
  * it. The moon passes behind the planet on the far side of its orbit and in front
  * on the near side; the orbit ellipse is the planet's equatorial plane seen from
  * the render's camera, so the two agree (`ELEVATION` / `ROLL` in the script).
@@ -22,13 +22,13 @@ import { useCallback, useEffect, useRef } from "react";
 const MOON = {
   name: "Titan",
   /** Seconds per revolution. */
-  period: 110,
+  period: 45,
   /** The disc's diameter, as a percentage of the figure's width. */
   size: 8.5,
   /** The sprite shows this many disc diameters, so its haze is not clipped. */
   sprite: 2.6,
   /** Seconds for one turn on its own axis, at the resting orbital speed. */
-  spin: 16,
+  spin: 7,
 };
 
 const TAU = Math.PI * 2;
@@ -125,10 +125,11 @@ export function MoonSystem() {
       const s = sim.current;
       const dt = Math.min(0.1, (now - last) / 1000);
       const excited = s.dragging || Math.abs(s.omega) > REST * 1.6;
-      // Resting: 12 fps. Being dragged or still coasting after a fling: full rate, because
+      // Resting: 30 fps (measured in the real WebKitGTK: 12 fps = 8% of a core, 30 fps = 16%, 60 fps = 41%).
+      // Being dragged or still coasting after a fling: full rate, because
       // the user is watching it. It keeps going whether or not the window has focus; the
       // browser itself stops the loop when the window is hidden or minimised.
-      if (document.hidden || (!excited && now - drawn < 83)) return;
+      if (document.hidden || (!excited && now - drawn < 33)) return;
       if (calm && !s.dragging) { last = now; return; }
       last = now; drawn = now;
       if (!s.dragging) {
