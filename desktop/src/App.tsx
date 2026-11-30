@@ -47,6 +47,7 @@ import { ComponentPanel } from "./components/ComponentPanel";
 import { StepPanel } from "./components/StepPanel";
 import { DiagnosticList } from "./components/DiagnosticList";
 import { Orbit } from "./components/Orbit";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { EmptyState } from "./components/EmptyState";
 import { FetchControl } from "./components/FetchControl";
 import { explainFetchError, parseFetchRequest } from "./lib/exploration";
@@ -496,6 +497,13 @@ type Connection = "starting" | "ready" | "failed";
 
 interface SceneDiagnostic { id: string; code: string; residue_ids: string[] }
 
+const INITIAL_TRACKING: TrackingState = {
+  camera: null, representation: null, temporal: null,
+  inputSpace: null, outputSpace: null, targetLabel: null, targetIndices: [],
+  alignment: null, rmsd: null, checkpoint: null, framesReplayed: null,
+  environment: null, radius: null, measurement: null,
+};
+
 export default function App() {
   const [connection, setConnection] = useState<Connection>("starting");
   const [connectionError, setConnectionError] = useState("");
@@ -503,6 +511,9 @@ export default function App() {
   const [selectedStep, setSelectedStep] = useState<StepId>("inspect");
   const [logs, setLogs] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  /** The "Deseja salvar seu projeto?" question, shown when the brand is clicked on a temporary project. */
+  const [confirmHome, setConfirmHome] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [scene, setScene] = useState<Record<string, unknown> | null>(null);
   const [activeFinding, setActiveFinding] = useState<string | null>(null);
   const [selection, setSelection] =
@@ -525,12 +536,7 @@ export default function App() {
   const [playback, setPlayback] = useState({ frame: 0, playing: false, speed: 1 });
   const [neighbours, setNeighbours] =
     useState<{ index: number; label: string; distance: number }[]>([]);
-  const [tracking, setTracking] = useState<TrackingState>({
-    camera: null, representation: null, temporal: null,
-    inputSpace: null, outputSpace: null, targetLabel: null, targetIndices: [],
-    alignment: null, rmsd: null, checkpoint: null, framesReplayed: null,
-    environment: null, radius: null, measurement: null,
-  });
+  const [tracking, setTracking] = useState<TrackingState>(INITIAL_TRACKING);
   const unlisten = useRef<(() => void)[]>([]);
   const orbit = useRef(new OrbitClient()).current;
 
@@ -1438,13 +1444,50 @@ export default function App() {
   };
 
   /** Give the scratch project a real name and place. Nothing is lost if this is cancelled. */
-  const saveProject = async () => {
+  const saveProject = async (): Promise<boolean> => {
     const path = await saveDialog({ title: "Save TITAN project", defaultPath: project?.name === "Untitled" ? undefined : project?.name });
-    if (!path) return;
+    if (!path) return false;
     try {
       const { project: view } = await backend.saveProjectAs(path);
       setProject(view); rememberRecent(view); setNotice("");
-    } catch (error) { setNotice(String(error)); }
+      return true;
+    } catch (error) { setNotice(String(error)); return false; }
+  };
+
+  /** Everything that belongs to the open project, back to how the application is at launch. */
+  const resetToStart = () => {
+    ws.reset();
+    setProject(null); setScene(null); setNotice("");
+    setSelection({ atom: null, residue: null }); setActiveFinding(null);
+    setComponents([]); setSelectedComponent(null);
+    setProtocols([]); setProtocol(null); setStageId(null); setPinnedStage(null);
+    setTrajectories([]); setManifest(null); setPlayback({ frame: 0, playing: false, speed: 1 }); setNeighbours([]);
+    setTracking(INITIAL_TRACKING);
+    setInspectorTab("about"); setScenePanelOpen(false); setSelectedStep("inspect");
+    setRunStartedAt(null); setInspectPhase(null);
+  };
+
+  /** Back to the start screen. `discard` also deletes a temporary project; the backend refuses while a run is going. */
+  const goHome = async (discard: boolean) => {
+    setClosing(true);
+    try {
+      await backend.closeProject(discard);
+      setConfirmHome(false);
+      resetToStart();
+    } catch (error) {
+      setConfirmHome(false);
+      setNotice(String(error));      // e.g. a run is in progress: the project stays open, as it was
+    } finally { setClosing(false); }
+  };
+
+  /** The brand in the top bar. A saved project just closes; a temporary one asks first. */
+  const requestHome = () => {
+    if (project?.temporary) setConfirmHome(true);
+    else void goHome(false);
+  };
+
+  const saveThenHome = async () => {
+    if (await saveProject()) await goHome(false);      // cancelled or failed: the question stays open
   };
 
   const fetchStructure = async (pdbId: string, assembly?: number | null) => {
@@ -1775,16 +1818,17 @@ export default function App() {
   return (
     <div className="app app-enter" key="workspace">
       <header className="topbar">
-        <div className="brand">
+        <button type="button" className="brand" onClick={requestHome} disabled={closing}
+                title="Voltar à tela inicial" aria-label={`${project.name} — voltar à tela inicial`} data-testid="brand-home">
           <img className="brand-mark" src="/titan-mark.png" alt="" aria-hidden="true" />
-          <div className="brand-text">
+          <span className="brand-text">
             <strong>{project.name}</strong>
             <span className="brand-sub">
               {structureName ?? "No structure selected"}
               {project.temporary && <em className="temp-tag" title="Stored in a scratch folder until you save it">temporary</em>}
             </span>
-          </div>
-        </div>
+          </span>
+        </button>
         <FetchControl onFetch={fetchStructure} disabled={ws.ui.phase === "opening"} />
         <div className="topbar-actions">
           <button onClick={openStructure}>
@@ -1794,6 +1838,19 @@ export default function App() {
           <button onClick={openProject}>Open project</button>
         </div>
       </header>
+
+      {confirmHome && (
+        <ConfirmDialog
+          title="Deseja salvar seu projeto?"
+          message="Este projeto é temporário. Se você não salvar, ele será descartado ao voltar para a tela inicial."
+          busy={closing}
+          onCancel={() => setConfirmHome(false)}
+          choices={[
+            { label: "Salvar…", primary: true, onChoose: () => void saveThenHome() },
+            { label: "Não salvar", danger: true, onChoose: () => void goHome(true) },
+          ]}
+        />
+      )}
 
       {notice && (
         <div className="notice" role="alert">

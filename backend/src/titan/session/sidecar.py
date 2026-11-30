@@ -275,6 +275,25 @@ class Sidecar:
         self.event("project.updated", project=self.project.view().model_dump(mode="json"))
         return {"project": self.project.view().model_dump(mode="json")}
 
+    def do_project_close(self, params: dict) -> dict:
+        """Back to the start screen: nothing open, as at launch. `discard` also deletes a scratch project.
+
+        Refused while a run is in progress (the run would be orphaned), and `discard` refuses a project that has
+        been saved. A refusal leaves the project open and untouched.
+        """
+        project = self.project
+        discard = bool(params.get("discard"))
+        if project is not None:
+            if any(run.state == "running" for run in project.runs):
+                raise RuntimeError("A run is in progress; cancel it or wait for it to finish before closing the project.")
+            if discard:
+                project.discard()          # raises for a saved project, before anything is torn down
+        self.project = None
+        self._workspace_service = None
+        self._trajectory = None
+        self.event("project.closed", discarded=bool(discard and project is not None))
+        return {"closed": True, "discarded": bool(discard and project is not None)}
+
     def do_project_open(self, params: dict) -> dict:
         self.project = Project.open(Path(params["root"]))
         self._resolve_availability()

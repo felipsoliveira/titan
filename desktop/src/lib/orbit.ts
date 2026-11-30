@@ -261,8 +261,20 @@ export class OrbitClient {
   private listeners = new Set<(event: OrbitEvent) => void>();
   private queue: { command: OrbitCommand; params: Record<string, unknown> }[] = [];
 
+  /** The iframe most recently attached. `attach(null)` on unmount does not forget it. */
+  private lastFrame: HTMLIFrameElement | null = null;
+
   attach(frame: HTMLIFrameElement | null) {
     this.frame = frame;
+    // A *different* iframe is a renderer that has not said `ready` yet (a new project after going back to the start
+    // screen mounts a fresh one). Keeping `ready = true` would post the first commands into a document that is still
+    // loading, and they would be lost. Re-attaching the SAME element (an effect re-running) must not reset: that
+    // renderer is already up and will not announce itself again.
+    if (frame && frame !== this.lastFrame) {
+      this.lastFrame = frame;
+      this.ready = false;
+      this.queue = [];
+    }
   }
 
   /** Every message is checked: channel, version, and the frame it came from. */

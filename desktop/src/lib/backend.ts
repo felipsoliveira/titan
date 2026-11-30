@@ -47,6 +47,9 @@ export const backend = {
   /** Move the open (scratch) project to `root` and make it permanent. */
   saveProjectAs: (root: string) =>
     call<{ project: ProjectView }>("project.save_as", { root }),
+  /** Back to the start screen. `discard` also deletes a scratch project (refused for a saved one). */
+  closeProject: (discard = false) =>
+    call<{ closed: boolean; discarded: boolean }>("project.close", { discard }),
   openProject: (root: string) =>
     call<{ project: ProjectView }>("project.open", { root }),
   viewProject: () => call<{ project: ProjectView }>("project.view"),
