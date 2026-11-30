@@ -510,6 +510,7 @@ def depict(
         )
 
     svg = _tag_scene_indices(svg, depiction_atoms)
+    svg = styles_to_attributes(svg)
 
     result = Depiction(
         svg=svg,
@@ -592,6 +593,40 @@ def _rebase(cached: Depiction, entry, atom_start: int, index: PayloadIndex) -> D
         svg,
     )
     return cached.model_copy(update={"svg": svg, "atoms": atoms, "title": entry.label})
+
+
+_TAG = re.compile(r"<[A-Za-z][^<>]*>")
+_STYLE_ATTRIBUTE = re.compile(r"""\sstyle\s*=\s*(?:'([^']*)'|"([^"]*)")""")
+
+
+def styles_to_attributes(svg: str) -> str:
+    """Rewrite every inline `style="a:b;c:d"` as the presentation attributes `a='b' c='d'`.
+
+    Why this is not cosmetic: the shipped app's Content-Security-Policy carries a nonce on `style-src`, which makes the
+    browser ignore `'unsafe-inline'` and so drop every `style` attribute in markup inserted as HTML. RDKit writes its
+    colours there, so a blocked drawing is a black square (the background rectangle has no fill) with no bonds (they have
+    no stroke) and only the atom labels. Presentation attributes are not governed by that directive. Where a tag has both,
+    the style wins, as it does in CSS, so the contradicted attribute is dropped.
+    """
+
+    def rewrite(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        found = _STYLE_ATTRIBUTE.search(tag)
+        if found is None:
+            return tag
+        declarations = []
+        for part in (found.group(1) if found.group(1) is not None else found.group(2)).split(";"):
+            name, colon, value = part.partition(":")
+            if colon and name.strip() and value.strip():
+                declarations.append((name.strip(), value.strip()))
+        rest = tag[:found.start()] + tag[found.end():]
+        for name, _ in declarations:
+            rest = re.sub(rf"\s{re.escape(name)}\s*=\s*(?:'[^']*'|\"[^\"]*\")", "", rest)
+        attributes = "".join(f" {name}='{value}'" for name, value in declarations)
+        closing = re.search(r"\s*/?>$", rest)
+        return rest[:closing.start()] + attributes + rest[closing.start():]
+
+    return _TAG.sub(rewrite, svg)
 
 
 def _tag_scene_indices(svg: str, atoms: list[DepictionAtom]) -> str:

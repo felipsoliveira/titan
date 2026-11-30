@@ -36,7 +36,7 @@ def test_the_usual_colours_for_the_usual_atoms(drawing):
 def test_bonds_are_not_hairlines(drawing):
     import re
 
-    widths = [float(w) for w in re.findall(r"stroke-width:([0-9.]+)px", drawing)]
+    widths = [float(w) for w in re.findall(r"stroke-width='([0-9.]+)px'", drawing)]
     assert widths and max(widths) >= 1.8, widths
 
 
