@@ -1,0 +1,270 @@
+"""The command line: ChimeraX-flavoured text in, the same tools the copilot uses out.
+
+    select /A:10-15 · select add :ASP · select subtract water · select clear
+    show sticks /A:10-15 · cartoon protein · hide water · isolate ligand
+    color bfactor · color red :ASP · color #2f6fed /B · color plddt
+    view · view /B · zoom ligand · label :ASP · contacts · hbonds /A · undo · help
+
+Why it goes through the tools instead of calling the workspace directly: a tool validates its arguments,
+reads the result back, keeps the selection undo stack, and reports what the interface must apply. The
+command line therefore cannot do anything Knot cannot, and cannot skip a check Knot is held to.
+
+`parse_command` is pure (no structure needed) so a typo is explained before anything is touched.
+`run_text` runs the parsed calls in order and stops at the first one that does not succeed.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from titan.copilot.tools import execute
+from titan.workspace.atomspec import SpecError, parse as parse_spec
+
+
+class CommandError(ValueError):
+    """The text is not a command. The message says what to type instead."""
+
+
+@dataclass
+class Call:
+    tool: str
+    args: dict[str, Any] = field(default_factory=dict)
+
+
+REPRESENTATIONS = {
+    "cartoon": "representation.cartoon", "ribbon": "representation.cartoon",
+    "stick": "representation.sticks", "sticks": "representation.sticks",
+    "sphere": "representation.spheres", "spheres": "representation.spheres", "vdw": "representation.spheres",
+    "line": "representation.lines", "lines": "representation.lines", "wire": "representation.lines",
+    "ball": "representation.ball_and_stick", "balls": "representation.ball_and_stick",
+    "ballstick": "representation.ball_and_stick", "ball_and_stick": "representation.ball_and_stick",
+    "backbone": "representation.backbone", "tube": "representation.backbone",
+}
+
+SCHEMES = {
+    "element": "color.element", "chain": "color.chain", "residue": "color.residue", "role": "color.role",
+    "bfactor": "color.bfactor", "b-factor": "color.bfactor", "occupancy": "color.occupancy",
+    "charge": "color.charge", "plddt": "color.plddt", "confidence": "color.plddt", "alphafold": "color.plddt",
+    "reset": "color.reset",
+}
+
+COLOURS = {
+    "red": "#e03131", "orange": "#f76707", "yellow": "#f59f00", "green": "#2f9e44", "teal": "#0ca678",
+    "cyan": "#1098ad", "blue": "#2f6fed", "purple": "#7048e8", "magenta": "#d6336c", "pink": "#f783ac",
+    "brown": "#8d5a2b", "white": "#ffffff", "gray": "#868e96", "grey": "#868e96", "black": "#212529",
+}
+
+VIEWS = {"focus": "view.focus", "zoom": "view.zoom_to", "center": "view.center", "centre": "view.center"}
+ANALYSES = {"contacts": "contacts", "hbonds": "hydrogen_bonds", "clashes": "clashes"}
+
+HELP = {
+    "select": "select <spec> | select add <spec> | select subtract <spec> | select clear   — choose residues",
+    "show": "show <cartoon|sticks|spheres|lines|ball|backbone> [spec]   — draw them that way (cartoon /A, sticks :ASP)",
+    "hide": "hide [sticks] [spec]   — hide the atoms of a spec (or stop drawing them as sticks)",
+    "isolate": "isolate <spec>   — show only that and hide the rest",
+    "color": "color <scheme|name|#hex> [spec]   — schemes: element chain residue role bfactor occupancy plddt reset; "
+             "names: " + " ".join(COLOURS),
+    "view": "view [spec]   — no spec: reset the camera; with a spec: centre and fit it   (also: focus, zoom, center)",
+    "label": "label [spec]   — write the residue names on them",
+    "contacts": "contacts | hbonds | clashes [spec]   — analyse; with a spec, select it first and keep the hits that involve it",
+    "undo": "undo   — put the selection back as it was before the last change",
+    "spec": "specs: /A  /A:10-15  :10-15,20  :12A  :ASP  protein nucleic ligand water ions all sel none · combine with & | ~ ( )",
+}
+
+
+def _spec(words: list[str], verb: str, *, required: bool = False) -> str | None:
+    text = " ".join(words).strip()
+    if not text:
+        if required:
+            raise CommandError(f"{verb} what? Give a spec, for example {verb} /A:10-15 or {verb} protein (type help spec)")
+        return None
+    try:
+        parse_spec(text)
+    except SpecError as exc:
+        raise CommandError(f"{verb}: {exc} (type help spec)") from exc
+    return text
+
+
+def _viewer(command_id: str, spec: str | None, parameters: dict | None = None) -> Call:
+    """A viewer command. No target means *everything* here, as in ChimeraX (the tool alone means the selection)."""
+    args: dict[str, Any] = {"command_id": command_id}
+    if spec or command_id != "view.reset":
+        args["spec"] = spec or "all"
+    if parameters:
+        args["parameters"] = parameters
+    return Call("viewer_apply", args)
+
+
+def _colour(token: str) -> str:
+    if token.startswith("#"):
+        digits = token[1:]
+        if re.fullmatch(r"[0-9a-fA-F]{3}", digits):
+            digits = "".join(c * 2 for c in digits)
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", digits):
+            raise CommandError(f"{token!r} is not a colour: write #rgb or #rrggbb (or a name: {' '.join(COLOURS)})")
+        return "#" + digits.lower()
+    return COLOURS[token.lower()]
+
+
+def _clear() -> list[Call]:
+    return [Call("selection_select_spec", {"spec": "none", "mode": "replace"})]
+
+
+def _parse_select(rest: list[str]) -> list[Call]:
+    if not rest:
+        raise CommandError("select what? Give a spec (select /A:10-15), or 'select clear'")
+    head = rest[0].lower()
+    if head in ("clear", "none") and len(rest) == 1:
+        return _clear()
+    mode, spec_words = "replace", rest
+    if head in ("add", "subtract", "remove"):
+        mode, spec_words = ("add" if head == "add" else "remove"), rest[1:]
+    return [Call("selection_select_spec", {"spec": _spec(spec_words, "select", required=True), "mode": mode})]
+
+
+def _parse_show(verb: str, rest: list[str]) -> list[Call]:
+    words = rest if verb == "show" else [verb, *rest]
+    if not words:
+        raise CommandError("what to show? show cartoon | sticks | spheres | lines | ball | backbone [spec]")
+    word = words[0].lower()
+    if word not in REPRESENTATIONS:
+        raise CommandError(f"{words[0]!r} is not a representation. Use one of: cartoon, sticks, spheres, lines, ball, "
+                           f"backbone — for example show sticks {words[0]}. (To see only a part: isolate <spec>)")
+    return [_viewer(REPRESENTATIONS[word], _spec(words[1:], "show"))]
+
+
+def _parse_hide(rest: list[str]) -> list[Call]:
+    if rest and rest[0].lower() in REPRESENTATIONS:
+        if REPRESENTATIONS[rest[0].lower()] != "representation.sticks":
+            raise CommandError(f"only sticks can be hidden by name (hide sticks [spec]); to stop drawing atoms use "
+                               f"hide <spec>, or draw them another way with show {rest[0].lower()} / show cartoon")
+        return [_viewer("representation.hide_sticks", _spec(rest[1:], "hide"))]
+    return [_viewer("view.hide", _spec(rest, "hide", required=True))]
+
+
+def _parse_color(verb: str, rest: list[str]) -> list[Call]:
+    if not rest:
+        raise CommandError("which colour? color <scheme|name|#hex> [spec] — schemes: " + " ".join(SCHEMES))
+    word = rest[0]
+    spec = _spec(rest[1:], verb)
+    if word.lower() in SCHEMES:
+        return [_viewer(SCHEMES[word.lower()], spec)]
+    if word.startswith("#") or word.lower() in COLOURS:
+        return [_viewer("color.custom", spec, {"color": _colour(word)})]
+    raise CommandError(f"{word!r} is not a colour or a colouring scheme. Schemes: {' '.join(SCHEMES)}. "
+                       f"Names: {' '.join(COLOURS)}. Or #rrggbb.")
+
+
+def _parse_analysis(verb: str, rest: list[str]) -> list[Call]:
+    kind = ANALYSES[verb]
+    spec = _spec(rest, verb)
+    if spec is None:
+        return [Call("analysis_run", {"kind": kind})]
+    return [Call("selection_select_spec", {"spec": spec, "mode": "replace"}),
+            Call("analysis_run", {"kind": kind, "restrict_to_selection": True})]
+
+
+def parse_command(text: str) -> list[Call]:
+    """Text to tool calls. Raises `CommandError`; touches nothing."""
+    text = (text or "").strip()
+    if not text:
+        raise CommandError("type a command, for example: select /A:10-15  (type help for the list)")
+    if text.startswith("~select"):
+        return _clear()
+    words = text.split()
+    verb, rest = words[0].lower(), words[1:]
+
+    if verb == "help":
+        return []
+    if verb in ("select", "sel"):
+        return _parse_select(rest)
+    if verb == "clear":
+        return _clear()
+    if verb == "undo":
+        return [Call("selection_undo", {})]
+    if verb == "show" or verb in REPRESENTATIONS:
+        return _parse_show(verb, rest)
+    if verb == "hide":
+        return _parse_hide(rest)
+    if verb == "isolate":
+        return [_viewer("view.isolate", _spec(rest, "isolate", required=True))]
+    if verb in ("color", "colour"):
+        return _parse_color(verb, rest)
+    if verb == "view" and not rest:
+        return [_viewer("view.reset", None)]
+    if verb == "view" or verb in VIEWS:
+        command = "view.focus" if verb == "view" else VIEWS[verb]
+        return [_viewer(command, _spec(rest, verb, required=verb != "view"))]
+    if verb == "label":
+        return [_viewer("representation.label", _spec(rest, "label"))]
+    if verb in ANALYSES:
+        return _parse_analysis(verb, rest)
+
+    verbs = ["select", "show", "hide", "isolate", "color", "colour", "view", "focus", "zoom", "center", "label",
+             "contacts", "hbonds", "clashes", "undo", "clear", "help", *REPRESENTATIONS]
+    close = difflib.get_close_matches(verb, verbs, n=1, cutoff=0.6)
+    hint = f" Did you mean {close[0]!r}?" if close else ""
+    raise CommandError(f"unknown command {words[0]!r}.{hint} Type help for the list.")
+
+
+# --------------------------------------------------------------------------- running
+
+def _describe(call: Call, result: dict) -> str:
+    tool = call.tool
+    if tool == "selection_select_spec":
+        selection = result.get("selection") or {}
+        if call.args["spec"] == "none":
+            return "Selection cleared."
+        verb = {"replace": "Selected", "add": "Added to the selection:", "remove": "Removed from the selection:"}[call.args["mode"]]
+        return (f"{verb} {result.get('residues', 0)} residues ({result.get('atoms', 0)} atoms); "
+                f"{selection.get('residues', 0)} selected now.")
+    if tool == "viewer_apply":
+        label = str(result.get("label") or result.get("command")).rstrip("….")
+        return f"{label}: sent for {result['atoms']} atoms." if result.get("atoms") else f"{label}: sent for the whole scene."
+    if tool == "analysis_run":
+        return str(result.get("summary") or f"{result.get('count', 0)} {result.get('kind', 'results')}")
+    if tool == "selection_undo":
+        return "Selection restored."
+    return "Done."
+
+
+def _help(topic: str | None) -> list[str]:
+    if topic and topic.lower() in HELP:
+        return [HELP[topic.lower()]]
+    if topic and topic.lower() in REPRESENTATIONS:
+        return [HELP["show"]]
+    if topic and topic.lower() in ("colour", "colors"):
+        return [HELP["color"]]
+    if topic:
+        return [f"no help for {topic!r}. Topics: " + ", ".join(HELP)]
+    return [HELP[k] for k in ("select", "show", "hide", "isolate", "color", "view", "label", "contacts", "undo", "spec")]
+
+
+def run_text(ctx, tools: dict, text: str) -> dict:
+    """Run one line. Returns `{ok, lines, ui}`; `ui` is what the interface applies, in order, exactly as for a copilot turn."""
+    words = (text or "").split()
+    if words and words[0].lower() == "help":
+        return {"ok": True, "lines": _help(words[1] if len(words) > 1 else None), "ui": []}
+    try:
+        calls = parse_command(text)
+    except CommandError as exc:
+        message = str(exc)
+        return {"ok": False, "lines": [message[:1].upper() + message[1:]], "ui": []}
+
+    lines: list[str] = []
+    ui: list[dict] = []
+    for call in calls:
+        result = execute(ctx, tools, call.tool, call.args)
+        status = result.get("status")
+        if status not in ("success", "dispatched", "partial"):
+            error = result.get("error") or {}
+            lines.append(error.get("message") or f"{call.tool} returned {status}")
+            return {"ok": False, "lines": lines, "ui": ui}
+        if ctx.ui:
+            ui.append({"tool": call.tool, **ctx.ui})
+        lines.append(_describe(call, result))
+        for warning in result.get("warnings") or []:
+            lines.append("Note: " + warning)
+    return {"ok": True, "lines": lines, "ui": ui}

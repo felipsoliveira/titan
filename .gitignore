@@ -1,0 +1,21 @@
+node_modules/
+dist/
+dist-preview/
+target/
+*.pyc
+__pycache__/
+.pytest_cache/
+*.log
+/tmp/
+
+# local agent/tooling state and scratch
+.agents/
+.claude/
+.remember/
+.titan/
+*.bak*
+.env
+.env.*
+.DS_Store
+/preview.html
+/titan_inspect_real_cartoon.html

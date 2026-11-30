@@ -1,0 +1,28 @@
+[package]
+name = "titan"
+version = "0.1.0"
+description = "TITAN — molecular systems studio for the MD toolkit pipeline"
+edition = "2021"
+rust-version = "1.77"
+
+# The binary the desktop entry launches. Named explicitly because it is
+# what `ps` shows and what X reports as WM_CLASS, which is how the shell
+# associates the running window with its launcher icon.
+[[bin]]
+name = "titan"
+path = "src/main.rs"
+
+[lib]
+name = "titan_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "process", "sync", "macros", "rt-multi-thread"] }
+thiserror = "2"

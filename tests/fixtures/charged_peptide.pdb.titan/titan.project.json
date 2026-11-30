@@ -1,0 +1,42 @@
+{
+  "protocol_version": 1,
+  "project_id": "a2a082b80379",
+  "name": "charged_peptide",
+  "root": "/home/girias/projects/MDsimplify/tests/fixtures/charged_peptide.pdb.titan",
+  "structure_path": "/home/girias/projects/MDsimplify/tests/fixtures/charged_peptide.pdb",
+  "runs": [],
+  "availability": {
+    "inspect": {
+      "step": "inspect",
+      "available": true,
+      "reason": ""
+    },
+    "prepare": {
+      "step": "prepare",
+      "available": true,
+      "reason": ""
+    },
+    "parameterize": {
+      "step": "parameterize",
+      "available": true,
+      "reason": ""
+    },
+    "build": {
+      "step": "build",
+      "available": false,
+      "reason": "Not driven from the desktop shell yet; available in the CLI."
+    },
+    "protocol": {
+      "step": "protocol",
+      "available": false,
+      "reason": "No compiled protocol in this project. The desktop reads it read-only; compile or export one with the CLI."
+    },
+    "trajectory": {
+      "step": "trajectory",
+      "available": false,
+      "reason": "No exported trajectory in this project. The desktop reads it read-only; compile or export one with the CLI."
+    }
+  },
+  "created_at": "2026-09-15T15:27:15+00:00",
+  "updated_at": "2026-09-15T15:27:15+00:00"
+}

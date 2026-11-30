@@ -1,0 +1,1717 @@
+/* TITAN desktop.
+ *
+ * The palette is shared with the Orbit viewer so a scene embedded in the shell
+ * does not look like a different application. Every custom property used here is
+ * defined here: an undefined `var(--x)` resolves to nothing, and a control with
+ * no background is a control the user cannot see. That shipped twice. */
+
+:root {
+  --paper: #f8fafc;
+  --white: #ffffff;
+  --ink: #162033;
+  --muted: #6d7787;
+  --faint: #a8b0bd;
+  --line: rgba(21, 31, 50, 0.09);
+  --line-strong: rgba(21, 31, 50, 0.16);
+  --blue: #2f6fed;
+  --blue-soft: #edf4ff;
+  --green: #16866f;
+  --green-soft: #e6f6f2;
+  --gold: #d99a18;
+  --gold-soft: #fff6da;
+  --red: #c94a54;
+  --red-soft: #fdeff0;
+  /* `failed` against `blocked`. Blocked is a scientific verdict and failed is
+     broken machinery, so they must not be two shades of the same red — at a
+     glance, "same colour, different glyph" reads as one category. Rust is
+     darker and browner than the blocked red, its background is warm rather than
+     pink, and it carries a left rule no other state has. Measured contrast
+     against --rust-soft is 6.3:1. */
+  --rust: #9a3412;
+  --rust-soft: #fdf1e7;
+  --violet: #7a5af0;
+  --violet-soft: #f1edff;
+  --shadow: 0 18px 55px rgba(23, 34, 54, 0.12);
+  --shadow-soft: 0 8px 30px rgba(23, 34, 54, 0.08);
+  --radius: 14px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+/* Deterministic rendering, and the user's stated preference. Playback and every
+   control stay usable; only the motion goes. */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; }
+.muted { color: var(--muted); }
+
+/* ---------------------------------------------------------------- app frame */
+/*
+ * One column: [topbar] [toolbar] [stage: pipeline | viewport | inspector] [log drawer].
+ * The stage lays out its own three columns (`.stage`, `.rail`, `.splitter` below).
+ * This used to be a three-column grid for panels that no longer exist, which put the
+ * toolbar into a 280 px cell and the whole stage into the middle one.
+ */
+.app { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.empty-state { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+
+/* The backend log: collapsed to nothing on the start screen until there is something to say */
+.bottom-drawer {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  min-height: 0;
+  max-height: 35vh;
+  overflow: hidden;
+  transition: max-height 180ms ease, opacity 180ms ease;
+}
+.bottom-drawer.collapsed { max-height: 0; opacity: 0; border-top: none; }
+
+/* Fetch and exploration share the existing scientific-workbench vocabulary. */
+.fetch-control { min-width: 240px; max-width: 440px; }
+.fetch-row { display: flex; align-items: center; gap: 8px; }
+.fetch-row label { font-weight: 600; }
+.fetch-row input { min-width: 0; width: 180px; flex: 1; padding: 7px 10px;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--white);
+  color: var(--ink); font: inherit; caret-color: var(--blue); }
+.fetch-row input::placeholder { color: #526176; }
+.fetch-status, .fetch-error { display: block; margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.fetch-status { color: #526176; }
+.fetch-error { color: #a52536; }
+.fetch-control :focus-visible, .focus-selection input:focus-visible, .explore-basics summary:focus-visible,
+.exploration-panel summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.fetch-control button:disabled { cursor: not-allowed; opacity: .65; }
+.focus-selection { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.focus-selection input { accent-color: var(--blue); }
+.exploration-panel details { border-top: 1px solid var(--line-strong); padding: 10px 0; }
+.exploration-panel summary { cursor: pointer; font-weight: 600; }
+.exploration-panel p, .exploration-panel li { overflow-wrap: anywhere; }
+.exploration-method { color: #526176; }
+.exploration-panel .mono { font-variant-numeric: tabular-nums; }
+.explore-basics { position: absolute; left: 12px; bottom: 12px; z-index: 8;
+  max-width: min(420px, calc(100% - 24px)); padding: 8px 12px; background: var(--white);
+  border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-soft); }
+.explore-basics summary { cursor: pointer; font-weight: 600; }
+.explore-basics button { margin-right: 6px; }
+@media (max-width: 1000px) { .topbar { flex-wrap: wrap; } .topbar .fetch-control { flex: 1; } }
+
+/* ---------------------------------------------------------------- boot */
+.boot { display: grid; place-items: center; height: 100%; }
+.boot-card {
+  background: var(--white); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 28px 32px; max-width: 560px;
+}
+.boot-card h1 { margin: 0 0 10px; font-size: 20px; }
+.boot-error { color: var(--red); font-weight: 600; }
+/* Wrapped, not scrolled sideways. The first real failure this card showed was
+   a Tauri permission error whose actionable half — the capability to add — was
+   past the right edge. */
+.boot-card pre {
+  background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; overflow-y: auto; max-height: 220px; font-size: 11.5px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.boot-hint { color: var(--muted); }
+
+/* -------------------------------------------------------------- topbar */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 7px 14px; background: var(--white); border-bottom: 1px solid var(--line);
+  position: relative; z-index: 14;
+}
+.topbar .fetch-control { position: relative; flex: 1; max-width: 420px; }
+.topbar .fetch-row input { padding: 5px 9px; }
+.topbar .fetch-row button { padding: 5px 12px; }
+/* an error or a download notice floats under the field: the bar never grows a second line */
+.topbar .fetch-error, .topbar .fetch-status:not(.sr-only) {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; margin: 0; padding: 6px 10px; border-radius: 8px;
+  background: #fff; border: 1px solid var(--line-strong); box-shadow: var(--shadow-soft); max-width: 420px;
+}
+.sr-only { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.brand { display: flex; align-items: center; gap: 11px; }
+/* The real mark, not a gradient stand-in. `object-fit: contain` because the
+   file is a square tile and the slot is square — any mismatch should letterbox
+   rather than crop the monogram. */
+.brand-mark {
+  width: 24px; height: 24px; border-radius: 8px; flex: none;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  background: var(--white);
+}
+.brand strong { display: block; font-size: 14px; }
+.brand-sub { color: var(--muted); font-size: 11.5px; }
+.topbar-actions { display: flex; gap: 8px; }
+.topbar-actions button, .strip-actions button {
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: var(--white); transition: background .15s ease;
+}
+.topbar-actions button:hover:not(:disabled) { background: var(--blue-soft); }
+.topbar-actions button:disabled { color: var(--faint); cursor: not-allowed; }
+button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+button.primary:disabled { background: var(--faint); border-color: var(--faint); }
+button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+
+.structure-bar {
+  display: flex; align-items: center; gap: 10px; padding: 7px 18px;
+  background: var(--white); border-bottom: 1px solid var(--line); font-size: 11.5px;
+}
+.structure-label { color: var(--muted); text-transform: uppercase; letter-spacing: .07em; font-size: 10px; }
+
+.notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 18px; background: var(--gold-soft); border-bottom: 1px solid var(--line);
+  color: #7a5406;
+}
+.notice-close { background: none; border: none; font-size: 16px; line-height: 1; }
+
+/* --------------------------------------------------------------- strip */
+/* Compact. Every step the product will have is shown, because the shape of the
+   pipeline is information — but a step that cannot run yet is quiet, not a
+   card full of grey apology competing with the one in progress. Its reason
+   lives in the contextual panel, once. */
+.strip {
+  display: flex; align-items: center; gap: 16px; padding: 10px 18px;
+  background: var(--white); border-bottom: 1px solid var(--line);
+}
+.strip.inert { opacity: .75; pointer-events: none; background: transparent; }
+.steps { display: flex; align-items: center; gap: 0; list-style: none; margin: 0; padding: 0; }
+.step-slot { display: flex; align-items: center; position: relative; }
+.step-link { width: 18px; height: 1px; background: var(--line-strong); flex: none; }
+.step {
+  display: flex; align-items: center; gap: 7px; padding: 6px 11px;
+  border-radius: 999px; border: 1px solid transparent; background: transparent;
+  white-space: nowrap; transition: background .15s ease, border-color .15s ease;
+}
+.step:hover:not(:disabled) { background: var(--paper); }
+/* Selection is a ring. Painting the background would outrank the state colour
+   and a selected blocked step would look like a selected passed one. */
+.step.selected { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+.step-glyph { font-size: 13px; line-height: 1; }
+.step-name { font-weight: 600; }
+.step-state { font-size: 11px; color: var(--muted); }
+.step-progress {
+  position: absolute; left: 18px; right: 0; bottom: -3px; height: 2px;
+  border-radius: 2px; background: var(--line-strong); overflow: hidden;
+}
+.step-progress-fill { display: block; height: 100%; background: var(--blue); }
+
+.step-pending     .step-glyph { color: var(--faint); }
+.step-running     .step-glyph { color: var(--blue); }
+.step-passed      .step-glyph { color: var(--green); }
+.step-warning     .step-glyph { color: var(--gold); }
+.step-blocked     .step-glyph { color: var(--red); }
+.step-failed      .step-glyph { color: var(--rust); }
+.step-stale       .step-glyph { color: var(--violet); }
+.step-cancelled   .step-glyph { color: var(--muted); }
+/* Not available yet reads as future, not as failure: dimmed, no colour, no
+   explanation shouted from the strip. */
+.step-unavailable            { opacity: .42; }
+.step-unavailable .step-glyph { color: var(--faint); }
+.step-unavailable .step-name  { font-weight: 500; }
+.step-running  { background: var(--blue-soft); }
+.step-passed   { background: var(--green-soft); }
+.step-warning  { background: var(--gold-soft); }
+.step-blocked  { background: var(--red-soft); }
+/* The left rule is the third channel, after colour and glyph: it is the only
+   state in the strip that has one, so `failed` is distinguishable from
+   `blocked` without relying on hue at all. */
+.step-failed   { background: var(--rust-soft); box-shadow: inset 3px 0 0 var(--rust); }
+.step-stale    { background: var(--violet-soft); }
+
+.strip-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.strip-status { color: var(--muted); font-size: 11.5px; }
+
+/* --------------------------------------------------------------- stage */
+/* The main row: viewport plus rail. Not to be confused with a protocol stage,
+   which is `.stage-chip` — they shared a class name for a slice, and the chip
+   silently inherited `display: flex; flex: 1`, stretching across the strip with
+   its name and type run together. */
+.stage { display: flex; flex: 1; min-height: 0; }
+
+/* ------------------------------------------------- protocol stage chips */
+.stage-chip {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--paper); color: var(--ink); cursor: pointer;
+  font: inherit; text-align: left; white-space: nowrap;
+}
+.stage-chip:hover { border-color: var(--faint); }
+.stage-chip.selected { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.stage-chip.pinned { background: var(--blue-soft); }
+.stage-chip.disabled { opacity: 0.55; }
+.stage-chip .stage-name { font-weight: 600; }
+.stage-chip .stage-type { color: var(--muted); font-size: 12px; }
+.stage-chip .stage-restraint {
+  color: var(--blue); font-size: 12px;
+  padding: 1px 6px; border-radius: 4px; background: var(--blue-soft);
+}
+.stage-chip .stage-off {
+  color: var(--muted); font-size: 11px; text-transform: uppercase;
+}
+.orbit { position: relative; flex: 1; min-width: 0; }
+.orbit-frame { width: 100%; height: 100%; border: 0; display: block; }
+.orbit-empty {
+  position: absolute; inset: 0; display: grid; place-content: center;
+  text-align: center; padding: 40px; background: var(--paper);
+}
+
+/* Both rail widths come from custom properties the shell sets from the user's
+   dragged value; the fallbacks are the widths they had before the splitters
+   existed, so a shell rendered without them looks exactly as it did. */
+.rail {
+  width: var(--rail-width, 380px); flex: none;
+  border-left: 1px solid var(--line);
+  background: var(--white); overflow-y: auto; padding: 14px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+
+/* **WebKitGTK stale-paint workaround.**
+ *
+ * This rail's content reflows every time the selection changes — a panel
+ * shrinks from eight rows to three, or a new one appears above an old one —
+ * and on this machine's WebKitGTK build (software compositing; see
+ * `tools/smoke_desktop.sh` for why the hardware path is disabled here) that
+ * reflow does not always repaint the region it vacated. The old pixels stay
+ * on screen underneath the new layout, which reads as two panels' text
+ * printed on top of each other — reported first from an automated capture,
+ * then confirmed by the user in ordinary use, so this is a real defect in
+ * the shipped application and not an artifact of the test harness.
+ *
+ * `transform: translateZ(0)` promotes every rail child to its own compositing
+ * layer, which forces WebKit to repaint that layer's full bounds on any
+ * content change instead of trying (and failing) to patch a sub-region of
+ * the rail's shared backing store. This is the standard mitigation for this
+ * exact class of WebKitGTK bug — it costs one extra layer per direct child,
+ * which is a handful of elements here, not the cost of GPU compositing this
+ * build cannot use.
+ */
+.rail > * { transform: translateZ(0); }
+
+/* ------------------------------------------------------------ splitters */
+/* Thin to look at, wide to hit. The visible line is 1 px; the target is 13.
+   A splitter that has to be aimed at is one people stop using. */
+.splitter {
+  flex: 0 0 auto; width: 13px; margin: 0 -6px;
+  /* `position: relative` is load-bearing, not decoration. The negative margins
+     make the handle overlap its neighbours so the target is wider than the
+     line; without a positioning context `z-index` is ignored, the rail paints
+     over the overlapped half, and half the handle stops responding to the
+     pointer — which reads as a splitter that does not work at all. */
+  position: relative; z-index: 5;
+  cursor: col-resize; background: transparent;
+  display: flex; align-items: center; justify-content: center;
+  touch-action: none;
+}
+.splitter-grip {
+  width: 1px; height: 100%; background: var(--line);
+  transition: background 90ms linear, width 90ms linear;
+}
+.splitter:hover .splitter-grip,
+.splitter:focus-visible .splitter-grip,
+.splitter.dragging .splitter-grip { width: 3px; background: var(--blue); }
+.splitter:focus-visible { outline: none; }
+
+/* While a rail is being dragged the iframe must not eat the pointer, and the
+   renderer must not run hover picking against a pointer that is resizing. */
+.stage.resizing { cursor: col-resize; user-select: none; }
+.stage.resizing .orbit-frame { pointer-events: none; }
+.panel { border: 1px solid var(--line); border-radius: var(--radius); padding: 13px 14px; }
+.panel h2 {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 0 9px; font-size: 13.5px;
+}
+.panel h3 { margin: 13px 0 6px; font-size: 11px; text-transform: uppercase;
+             letter-spacing: .07em; color: var(--muted); }
+.count {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: var(--blue-soft); color: var(--blue); font-weight: 600;
+}
+.badge {
+  font-size: 10.5px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
+  border: 1px solid transparent;
+}
+.badge-pending   { background: var(--paper);       color: var(--muted); }
+.badge-running   { background: var(--blue-soft);   color: var(--blue); }
+.badge-passed    { background: var(--green-soft);  color: var(--green); }
+.badge-warning   { background: var(--gold-soft);   color: #7a5406; }
+.badge-blocked   { background: var(--red-soft);    color: var(--red); }
+.badge-failed    { background: var(--rust-soft);   color: var(--rust);
+                   border-color: var(--rust); }
+.badge-stale     { background: var(--violet-soft); color: var(--violet); }
+.badge-cancelled { background: var(--paper);       color: var(--muted); }
+
+.stale-reason {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+  background: var(--violet-soft); color: #4a2fb0; font-size: 11.5px;
+}
+
+/* Why a run failed, in the panel, before the findings list. A failure is not a
+   finding among others — nothing was concluded — so it is not left to be found
+   partway down a list of diagnostics. */
+.failure-reason {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+  border-left: 3px solid var(--rust);
+  background: var(--rust-soft); color: var(--rust); font-size: 11.5px;
+}
+.failure-reason code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+
+/* A `passed` that no contract ever checked. Deliberately not a warning colour:
+   nothing is known to be wrong, and that is the point — nothing is known. */
+.unverified-note {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+  background: var(--paper); color: var(--muted); font-size: 11.5px;
+  border-left: 3px solid var(--line-strong);
+}
+
+/* The contract's own verdict, listed as facts rather than a tick. */
+.contract-kinds { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0; padding: 0;
+                  list-style: none; }
+.contract-kinds li {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: var(--green-soft); color: var(--green);
+}
+.contract-kinds li.missing { background: var(--rust-soft); color: var(--rust); }
+
+/* Original / Prepared. The selected one is filled, not merely outlined: an
+   outline-only "active" state was invisible once before, when `--accent` was
+   never defined and the selected button rendered white on white. */
+.toggle-group { display: flex; gap: 6px; }
+.toggle {
+  flex: 1; padding: 6px 10px; border: 1px solid var(--line-strong);
+  border-radius: 6px; background: var(--white); color: var(--ink);
+  font: inherit; font-weight: 600;
+}
+.toggle:hover:not(.active) { background: var(--paper); }
+.toggle.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+.structure-toggle .muted { margin: 8px 0 0; font-size: 11px; }
+
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; text-align: right; }
+.fact-row { display: contents; }
+
+.tools, .artifacts, .findings { list-style: none; margin: 0; padding: 0; }
+/* Long values wrap instead of running off the panel. A tool label was once a
+   pydantic model dump; the panel should survive that class of mistake rather
+   than silently cropping it. */
+.tools li { padding: 3px 0; overflow-wrap: anywhere; }
+.tools .muted { overflow-wrap: anywhere; }
+.facts dd { overflow-wrap: anywhere; }
+.artifact-hash { overflow-wrap: anywhere; }
+.artifacts li { padding: 7px 0; border-top: 1px solid var(--line); }
+.artifact-head { display: flex; justify-content: space-between; }
+.artifact-hash { color: var(--muted); }
+
+.finding { padding: 9px 0; border-top: 1px solid var(--line); }
+.finding-head { display: flex; align-items: center; gap: 8px; }
+.finding-severity {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700;
+}
+.sev-info     .finding-severity { color: var(--blue); }
+.sev-warning  .finding-severity { color: var(--gold); }
+.sev-error    .finding-severity { color: var(--red); }
+.sev-critical .finding-severity { color: var(--red); }
+.finding-code { color: var(--muted); }
+.finding-title { margin: 4px 0 0; font-weight: 600; }
+.finding-detail { margin: 4px 0 0; color: var(--muted); white-space: pre-wrap; }
+.finding-hint { margin: 5px 0 0; color: var(--blue); }
+
+/* ---------------------------------------------------------------- logs */
+.logs { border-top: 1px solid var(--line); background: var(--white); flex: none; }
+.logs-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 18px;
+  background: none; border: none; color: var(--muted); font-size: 11.5px;
+}
+.logs-body {
+  max-height: 200px; overflow-y: auto; padding: 8px 18px 14px;
+  background: var(--paper); border-top: 1px solid var(--line);
+}
+.log-line { font-family: ui-monospace, Menlo, monospace; font-size: 11px; white-space: pre-wrap; }
+
+/* ------------------------------------------------------------- rail bits */
+.selection-panel .facts dd { text-align: right; }
+.count-group { display: inline-flex; gap: 5px; }
+.count-blocking { background: var(--red-soft); color: var(--red); }
+.badge-unavailable { background: var(--paper); color: var(--faint); }
+
+.findings li { list-style: none; }
+.finding {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left;
+  padding: 9px 10px; border: 1px solid transparent; border-left: 3px solid transparent;
+  border-radius: 8px; background: transparent;
+}
+.finding:hover { background: var(--paper); }
+.finding.active { background: var(--blue-soft); border-color: rgba(47,111,237,.28); }
+.finding-count { margin-left: auto; font-size: 10.5px; color: var(--muted); }
+.sev-critical, .sev-error { border-left-color: var(--red); }
+.sev-warning { border-left-color: var(--gold); }
+.sev-info    { border-left-color: var(--line-strong); }
+
+.artifact-open {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  padding: 7px 8px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent;
+}
+.artifact-open:hover { background: var(--paper); border-color: var(--line); }
+
+/* `describe_stage()` returns prose with deliberate line breaks — one fact per
+   line. Rendered in a <p> those collapsed, and "Residues: 2,664" ran into
+   "Force constant: 10 kcal mol^-1 A^-2" as though it were one sentence. */
+.stage-description { white-space: pre-wrap; }
+
+/* ------------------------------------------------- tracking / environment */
+/* These carried no rules at all for a slice. Unstyled, every <span> sat flush
+   against the next one, and the neighbour list rendered "CG2 ILE /1" beside
+   "1.09 Å" as `CG2 ILE /11.09 Å` — a residue label and a distance fused into a
+   number that means nothing. Spacing is not decoration here; it is what keeps
+   two quantities from reading as one. */
+.control-row { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; }
+.control-row label { display: flex; align-items: center; gap: 7px; }
+.radius {
+  width: 84px; padding: 4px 8px; font: inherit; color: inherit;
+  border: 1px solid var(--line-strong); border-radius: 6px; background: var(--white);
+}
+.radius:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
+
+.neighbours { list-style: none; margin: 8px 0 0; padding: 0; }
+.neighbours li + li { margin-top: 3px; }
+.neighbour {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
+  width: 100%; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid transparent; background: transparent; text-align: left;
+}
+.neighbour:hover { background: var(--blue-soft); border-color: var(--blue); }
+.nlabel { white-space: nowrap; }
+/* Tabular figures so the column of distances lines up on the decimal point;
+   proportional digits make 1.09 and 12.85 look like different magnitudes. */
+.ndist { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+
+.measurement { display: flex; flex-direction: column; gap: 3px; }
+.measurement b { font-variant-numeric: tabular-nums; }
+
+.clock { display: flex; align-items: baseline; gap: 12px; }
+.clock b { font-variant-numeric: tabular-nums; }
+
+/* --------------------------------------------------- selection composition */
+/* A count says how much. These say of what, and what was left out. */
+.composition { margin: 8px 0 10px; }
+.composition-row {
+  display: grid; grid-template-columns: 10px 76px auto 1fr; gap: 8px;
+  align-items: baseline; padding: 2px 0;
+}
+.composition-count { font-variant-numeric: tabular-nums; text-align: right; }
+.composition-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.swatch-protein    { background: var(--blue); }
+.swatch-nucleic    { background: var(--violet); }
+.swatch-ligand     { background: var(--green); }
+/* Metals get the alarm colour because an excluded coordinated metal is the
+   finding this panel exists to surface. */
+.swatch-metal      { background: var(--gold); }
+.swatch-counterion { background: var(--faint); }
+.swatch-solvent    { background: var(--line-strong); }
+.swatch-other      { background: var(--muted); }
+
+.excluded-contacts { margin: 10px 0; }
+.excluded-contacts h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase;
+                        letter-spacing: .06em; color: var(--muted); }
+.excluded-contacts ul { list-style: none; margin: 0; padding: 0; }
+.excluded-contacts li {
+  display: grid; grid-template-columns: 10px auto 1fr auto; gap: 8px;
+  align-items: baseline; padding: 3px 0;
+}
+.contact-name { font-weight: 600; white-space: nowrap; }
+.contact-partner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contact-distance { font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------ components */
+/* What the system is made of. A blocked component is shown in full with its
+   reason rather than dimmed at the bottom of the list: the system cannot be
+   built without it, so it is not a lesser entry. */
+.components { list-style: none; margin: 0; padding: 0; }
+.components li { padding: 0; }
+.component {
+  display: flex; flex-direction: column; gap: 3px; width: 100%;
+  padding: 8px 10px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; text-align: left; font: inherit; color: var(--ink);
+}
+.component:hover { background: var(--paper); }
+.component.selected { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
+.component-blocked { box-shadow: inset 3px 0 0 var(--rust); }
+.component-blocked.selected { box-shadow: inset 3px 0 0 var(--rust), 0 0 0 2px var(--blue-soft); }
+.component-head { display: flex; align-items: baseline; gap: 7px; }
+.component-copies {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  background: var(--blue-soft); color: var(--blue); font-weight: 600;
+}
+.component-route { font-size: 11px; color: var(--muted); display: flex; gap: 6px; }
+.component-cached {
+  font-size: 10px; padding: 0 5px; border-radius: 999px;
+  background: var(--green-soft); color: var(--green);
+}
+.component-confidence {
+  height: 2px; border-radius: 2px; background: var(--line-strong); overflow: hidden;
+}
+.component-confidence-fill { display: block; height: 100%; background: var(--blue); }
+
+.component-detail { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.evidence { list-style: none; margin: 0; padding: 0; font-size: 11.5px; }
+.evidence li { padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.occurrence-label { flex: 1; text-align: center; font-size: 11.5px; align-self: center; }
+
+.atoms { width: 100%; border-collapse: collapse; font-size: 11px; }
+.atoms th {
+  text-align: left; color: var(--muted); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .06em; font-size: 10px;
+  padding-bottom: 4px;
+}
+.atoms td { padding: 2px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.atoms td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ====================================================== Inspect workspace */
+
+/* The viewport wrapper. Positioned so the context menu can be absolute inside
+   it, and so a right-click anywhere over the molecule is caught here rather
+   than by the renderer's own iframe. */
+.viewport { position: relative; flex: 1; min-width: 0; display: flex; }
+.viewport > .orbit { flex: 1; min-width: 0; }
+
+/* --------------------------------------------------------- context menu */
+
+.context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 244px;
+  max-width: 320px;
+  /* **Not `overflow-y: auto`, and this is load-bearing.** A scroll container
+     clips absolutely positioned descendants, and the submenu panels are
+     absolutely positioned against their row *inside* this box — so the scroll
+     that existed for a 46-item list would now cut every submenu off at the
+     menu's edge. The first level is eleven rows by construction, so there is
+     nothing left to scroll. */
+  overflow: visible;
+
+  /* Context menus must remain readable over dense molecular geometry. */
+  background: #ffffff;
+  color: var(--ink);
+  opacity: 1;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  isolation: isolate;
+
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  box-shadow:
+    0 20px 55px rgba(16, 24, 40, .24),
+    0 2px 8px rgba(16, 24, 40, .10);
+
+  padding: 6px;
+  font-size: 12px;
+}
+.context-menu-header {
+  padding: 7px 9px 8px; border-bottom: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.context-menu-header strong { font-size: 12px; }
+.context-menu-header .muted { font-size: 11px; }
+.context-menu-group { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.context-menu-group:last-child { border-bottom: none; }
+.context-menu-group h3 {
+  margin: 2px 9px 4px; font-size: 9.5px; font-weight: 700; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .07em;
+}
+.context-menu-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  width: 100%; text-align: left; padding: 5px 9px; border: none;
+  background: none; border-radius: 6px; cursor: pointer; color: inherit;
+  font-size: 12px;
+}
+.context-menu-item:hover:not(:disabled) { background: var(--blue-soft); color: var(--blue); }
+.context-menu-item .context-menu-label {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+}
+.context-menu-item .context-menu-shortcut {
+  margin-left: auto; color: var(--muted); font-size: 10.5px;
+}
+/* Disabled items stay visible. Hiding an action teaches the user the feature
+   does not exist; showing it with a reason teaches them what the program
+   knows and when it will know more. */
+.context-menu-item.unavailable {
+  cursor: not-allowed; color: var(--muted); opacity: .78;
+}
+.context-menu-reason {
+  font-size: 10.5px; color: var(--muted); line-height: 1.35;
+  padding-left: 0; max-width: 100%; white-space: normal;
+}
+.context-menu-item.proposal .context-menu-label::after {
+  content: "proposal"; margin-left: auto; font-size: 9.5px;
+  padding: 0 5px; border-radius: 999px;
+  background: var(--blue-soft); color: var(--blue);
+}
+
+/* ------------------------------------------------- the menu's second level
+ *
+ * One flat column of 46 live commands was the whole problem; each group is a
+ * submenu now. The parent row carries the count so the size of what is behind
+ * the arrow is visible before you open it.
+ *
+ * The panel is `position: absolute` against the row, not against the menu, so
+ * it opens beside whichever row you are on. `overflow-y: auto` on
+ * `.context-menu` would clip it, so the parent list must not scroll — the
+ * first level is short by construction now, which is what makes that safe.
+ */
+.context-menu-promoted { padding-bottom: 6px; }
+.context-menu-submenu { position: relative; }
+.context-menu-parent .context-menu-count {
+  margin-left: auto; color: var(--muted); font-size: 10px;
+  padding: 0 5px; border-radius: 999px; background: var(--line);
+}
+.context-menu-parent .context-menu-arrow {
+  margin-left: 6px; color: var(--muted); font-size: 13px; line-height: 1;
+}
+.context-menu-submenu.open > .context-menu-parent {
+  background: var(--blue-soft); color: var(--blue);
+}
+.context-menu-panel {
+  position: absolute; top: -6px; left: 100%; margin-left: 4px;
+  min-width: 250px; max-width: 330px;
+  max-height: 70vh; overflow-y: auto;
+
+  /* Same opaque treatment as the parent: a translucent submenu over dense
+     molecular geometry is unreadable, which is why the parent sets these too. */
+  background: #ffffff;
+  color: var(--ink);
+  isolation: isolate;
+
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow:
+    0 18px 46px rgba(16, 24, 40, .22),
+    0 2px 8px rgba(16, 24, 40, .10);
+  padding: 6px;
+  z-index: 1;
+}
+/* Near the right edge the panel would leave the window. Flipping to the left
+   of the parent is done in CSS rather than by measuring, because the menu
+   itself is already kept on screen and the panel is narrower than it. */
+.context-menu.flip-submenus .context-menu-panel {
+  left: auto; right: 100%; margin-left: 0; margin-right: 4px;
+}
+
+/* ------------------------------------------------------ workspace status */
+
+.workspace-status .status-line {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+}
+.workspace-status .status-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+}
+.workspace-status .status-dot.busy { background: var(--blue); animation: pulse 1.4s ease-in-out infinite; }
+.workspace-status.inspect_cancelled .status-dot { background: var(--muted); }
+.workspace-status.inspect_failed .status-dot { background: var(--rust); }
+.workspace-status.empty .status-dot { background: var(--line-strong); }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+.workspace-status .phase { margin-top: 8px; }
+.workspace-status .phase-label { font-size: 11.5px; }
+.phase-bar {
+  height: 3px; border-radius: 2px; background: var(--line-strong);
+  margin-top: 5px; overflow: hidden; position: relative;
+}
+/* Indeterminate, because `reduce` and `propka3` print nothing a percentage can
+   be derived from. A sliding band says "working"; a filled bar would be a
+   number nobody computed. */
+.phase-bar.indeterminate::after {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 34%;
+  background: var(--blue); border-radius: 2px;
+  animation: slide 1.25s ease-in-out infinite;
+}
+@keyframes slide { 0% { left: -34%; } 100% { left: 100%; } }
+.detail-summary {
+  margin-top: 8px; font-size: 11px; color: var(--muted);
+  border-left: 2px solid var(--line-strong); padding-left: 8px;
+}
+.status-actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+
+/* ------------------------------------------------------------ inspector */
+
+/* **Rows stacked, one per line.** `display: block` is not decoration here: the
+   generic `.facts` above is a two-column grid whose rows are `display:
+   contents`, and the inspector's rows are grids of their own. Without this
+   override the inspector inherited that grid, so its rows were dealt
+   alternately into an `auto` and a `1fr` column — every second fact landing in
+   whatever width was left. Combined with `overflow-wrap: anywhere` that column
+   collapsed to nothing and the value wrapped one character per line: "Name"
+   read as "C" over "B", and the atom index came out as a vertical column of
+   twenty single characters running off the card. `min-width: 0` is the other
+   half — a grid item's default `min-width: auto` refuses to shrink below its
+   content, which is what turns a narrow column into an overflowing one. */
+.inspector .facts { display: block; margin: 0; font-size: 11.5px; }
+.inspector .facts > div {
+  display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 8px;
+  padding: 3px 0; border-top: 1px solid var(--line);
+}
+.inspector .facts dt { color: var(--muted); min-width: 0; }
+.inspector .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.inspector .known.unknown dd { font-style: italic; }
+.inspector .known .source { color: var(--muted); font-size: 10.5px; }
+.inspector h3 {
+  margin: 12px 0 5px; font-size: 10px; text-transform: uppercase;
+  letter-spacing: .07em; color: var(--muted); display: flex;
+  align-items: center; gap: 6px;
+}
+.neighbour-list, .measurement-list, .hit-list, .gap-list, .limitations {
+  list-style: none; margin: 0; padding: 0; font-size: 11.5px;
+}
+.neighbour-list li, .measurement-list li, .hit-list li {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 3px 0; border-top: 1px solid var(--line);
+}
+.limitations li, .gap-list li {
+  padding: 4px 0 4px 10px; border-top: 1px solid var(--line);
+  color: var(--muted); line-height: 1.4;
+}
+.panel-notes {
+  list-style: none; margin: 10px 0 0; padding: 8px 10px; font-size: 11px;
+  background: var(--blue-soft); border-radius: 7px; color: var(--blue);
+  line-height: 1.45;
+}
+.panel-notes li + li { margin-top: 5px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.wrap { overflow-wrap: anywhere; line-height: 1.5; }
+.chip {
+  font-size: 9.5px; padding: 0 5px; border-radius: 999px;
+  background: var(--line); color: var(--muted); white-space: nowrap;
+}
+.link {
+  background: none; border: none; padding: 0; color: var(--blue);
+  cursor: pointer; font-size: inherit; text-align: left;
+}
+.link.small { font-size: 10.5px; margin-left: auto; }
+.warn { color: var(--rust); font-size: 11.5px; }
+
+/* ------------------------------------------------------------ depiction */
+
+.depiction-title { font-size: 11.5px; margin: 0 0 6px; }
+.depiction-canvas {
+  background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  display: flex; justify-content: center; padding: 6px;
+}
+.depiction-canvas svg { max-width: 100%; height: auto; }
+/* Atoms are clickable and say so. The mapping is on the SVG itself, so this
+   needs no knowledge of what the molecule is. */
+.depiction-canvas [data-scene-atom] { cursor: pointer; }
+.depiction-canvas [data-scene-atom]:hover { opacity: .6; }
+
+/* ------------------------------------------------------------- analysis */
+
+.analysis .method { line-height: 1.45; font-size: 11px; }
+.analysis .parameters { font-size: 10.5px; color: var(--muted); }
+.hit-list li.error .link { color: var(--rust); }
+.hit-list li.warning .link { color: var(--toolkit, #b8860b); }
+.measurements .pending {
+  font-size: 11.5px; padding: 7px 9px; border-radius: 7px;
+  background: var(--blue-soft); color: var(--blue);
+}
+
+/* ------------------------------------------------------------- findings */
+
+.finding-list { list-style: none; margin: 0; padding: 0; }
+.finding { border-top: 1px solid var(--line); }
+.finding-head {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  background: none; border: none; padding: 7px 2px; cursor: pointer;
+  text-align: left; color: inherit; font-size: 11.5px;
+}
+.finding.blocking .finding-title { color: var(--rust); font-weight: 600; }
+.finding.warning .finding-title { color: var(--toolkit, #b8860b); }
+.finding.active { background: var(--blue-soft); border-radius: 7px; }
+.finding-body { padding: 2px 10px 10px; font-size: 11.5px; line-height: 1.45; }
+.finding-body .hint { color: var(--blue); }
+.finding-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.finding-actions button { font-size: 11px; padding: 3px 9px; }
+.finding-actions button.proposal { border-color: var(--blue); color: var(--blue); }
+.provenance { font-size: 10.5px; margin-top: 8px; }
+
+/* -------------------------------------------------------------- sequence */
+
+.sequence-track { margin-bottom: 12px; }
+.sequence-head {
+  display: flex; align-items: baseline; gap: 8px; font-size: 11.5px;
+  margin-bottom: 4px;
+}
+.sequence-scroller { overflow-x: auto; padding-bottom: 4px; }
+.sequence-row { display: flex; align-items: center; }
+.sequence-spacer { flex: 0 0 auto; }
+.sequence-cell-wrap { display: inline-flex; align-items: center; }
+.sequence-cell {
+  width: 13px; height: 20px; flex: 0 0 13px; margin-right: 2px;
+  border: 1px solid transparent; border-radius: 3px; background: var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px; line-height: 1; cursor: pointer; padding: 0;
+  color: var(--text);
+}
+.sequence-cell:hover { border-color: var(--blue); }
+.sequence-cell.selected { background: var(--blue); color: #fff; }
+.sequence-cell.flagged { box-shadow: inset 0 -2px 0 var(--rust); }
+.sequence-cell.modified { font-style: italic; background: var(--blue-soft); }
+.sequence-cell.truncated { opacity: .6; }
+/* A gap is drawn as a gap. Rendering the two sides as one continuous run is
+   exactly what hides the discontinuity the Inspector reports. */
+.sequence-gap {
+  padding: 0 5px; color: var(--rust); font-size: 10px; white-space: nowrap;
+  border-left: 1px dashed var(--rust); border-right: 1px dashed var(--rust);
+  margin: 0 3px;
+}
+.sequence-components { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.component-chip {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: none; cursor: pointer;
+  color: inherit;
+}
+.component-chip.selected { background: var(--blue); color: #fff; border-color: var(--blue); }
+.component-chip.flagged { box-shadow: inset 0 -2px 0 var(--rust); }
+.sequence-letters { font-size: 11px; letter-spacing: .04em; }
+
+/* ------------------------------------------------------------ hierarchy */
+
+.tree-node { font-size: 11.5px; }
+.tree-row { display: flex; align-items: baseline; gap: 3px; }
+.tree-toggle {
+  background: none; border: none; cursor: pointer; padding: 0 2px;
+  color: var(--muted); font-size: 9px; width: 14px;
+}
+.tree-toggle-spacer { width: 14px; display: inline-block; }
+.tree-label {
+  background: none; border: none; padding: 2px 4px; cursor: pointer;
+  text-align: left; color: inherit; border-radius: 5px; flex: 1;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tree-label:hover:not(:disabled) { background: var(--blue-soft); }
+.tree-label:disabled { cursor: default; }
+.tree-label.flagged .tree-kind { box-shadow: inset 0 -2px 0 var(--rust); }
+.tree-kind.structure, .tree-kind.chain, .tree-kind.polymer { font-weight: 600; }
+.tree-kind.component_group { color: var(--blue); }
+.tree-kind.solvent_group { color: var(--muted); }
+.tree-collapsed { font-size: 10.5px; padding-left: 18px; }
+
+/* ============================================ toolbar and vertical pipeline */
+
+/* Tools across the top: what you can do to the structure. Distinct band from
+   the pipeline, which is what the project is doing. */
+.toolbar {
+  display: flex; align-items: stretch; gap: 0; flex-wrap: wrap;
+  padding: 3px 10px; border-bottom: 1px solid var(--line);
+  background: var(--surface, var(--white)); z-index: 12;
+}
+/* three groups, a hairline between them — View, Analyse, Edit — the way ChimeraX groups its ribbon */
+.tool-group { display: flex; align-items: stretch; padding: 0 6px; }
+.tool-group + .tool-group { border-left: 1px solid var(--line-strong); }
+.tool-group:first-child { padding-left: 0; }
+.tool-group-tools { display: flex; gap: 1px; }
+.tool {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  min-width: 56px; padding: 4px 7px 3px; border: 1px solid transparent;
+  border-radius: 8px; background: none; cursor: pointer; color: var(--text);
+  font-size: 10.5px; line-height: 1.2;
+}
+.tool:hover:not(:disabled) { background: var(--blue-soft); color: var(--blue); }
+.tool.active {
+  background: var(--blue-soft); color: var(--blue); border-color: var(--blue);
+  font-weight: 600;
+}
+/* Disabled tools stay visible and carry their reason in the tooltip. Hiding
+   one teaches the user the program cannot do it and never will; showing it
+   greyed with "Inspect is read-only about structure" tells them what it is. */
+.tool.unavailable { opacity: .42; cursor: not-allowed; }
+.tool-icon { width: 19px; height: 19px; }
+.tool-icon svg { width: 100%; height: 100%; }
+.tool-label { white-space: nowrap; }
+
+/* The pipeline as a column down the left of the stage. */
+.strip.vertical {
+  flex-direction: column; align-items: stretch;
+  width: var(--pipeline-width, 178px);
+  min-width: var(--pipeline-width, 178px);
+  flex: none; height: 100%;
+  border-bottom: none; border-right: 1px solid var(--line);
+  padding: 10px 8px; overflow-y: auto;
+}
+.strip.vertical .steps { flex-direction: column; align-items: stretch; gap: 2px; }
+.strip.vertical .step {
+  width: 100%; justify-content: flex-start; text-align: left;
+  border-radius: 7px; padding: 7px 9px;
+}
+.strip.vertical .step + .step::before { display: none; }
+.strip.vertical .strip-actions {
+  margin-left: 0; margin-top: 12px; flex-direction: column;
+  align-items: stretch; gap: 7px;
+}
+.strip.vertical .strip-status { font-size: 11px; line-height: 1.4; }
+
+/* A monatomic species gets facts, not a drawing. */
+.depiction.monatomic .monatomic-symbol {
+  font-size: 40px; font-weight: 300; text-align: center; padding: 10px 0 4px;
+  color: var(--blue); letter-spacing: .02em;
+}
+.depiction.monatomic .neighbour-list li { display: block; }
+
+/* Measure, on the picture. The rail panel stays as the record of finished
+   measurements; this is the live state, where the clicking happens. */
+.measure-hud {
+  position: absolute; left: 50%; transform: translateX(-50%); top: 14px;
+  z-index: 20; display: flex; align-items: baseline; gap: 10px;
+  padding: 7px 14px; border-radius: 999px;
+  background: var(--white); border: 1px solid var(--blue);
+  box-shadow: 0 10px 30px rgba(20, 32, 57, .14);
+  font-size: 11.5px;
+}
+.measure-hud strong { text-transform: capitalize; }
+.measure-hud .muted { font-size: 10.5px; }
+
+/* ---------------------------------------------------- selection level */
+/* A mode, shown as a mode: both options always visible, the active one carried
+   by weight and background as well as by colour, and pushed to the end of the
+   bar because it is not an action. */
+.selection-level {
+  margin-left: auto; display: flex; align-items: center; gap: 4px;
+  padding-left: 12px; border-left: 1px solid var(--line);
+}
+.selection-level-label {
+  color: var(--muted); font-size: 10px; text-transform: uppercase;
+  letter-spacing: .07em; margin-right: 4px;
+}
+.selection-level-option {
+  border: 1px solid transparent; background: transparent; color: var(--muted);
+  padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+}
+.selection-level-option:hover:not(:disabled) { background: var(--paper); }
+.selection-level-option.active {
+  background: var(--blue-soft); border-color: var(--blue); color: var(--blue);
+}
+.selection-level-option:disabled { color: var(--faint); cursor: not-allowed; }
+
+/* Scene appearance. Renderer-only, so every row is a uniform or a toggle.
+   It floats over the viewport rather than living in the rail: a slider you
+   adjust while watching the molecule must not be inside a scrolling column. */
+.scene-panel {
+  position: absolute; top: 12px; right: 12px; width: 320px; z-index: 20;
+  max-height: calc(100% - 24px); overflow-y: auto;
+  background: var(--white); border: 1px solid var(--line-strong, var(--line));
+  border-radius: var(--radius); padding: 12px 14px 14px;
+  box-shadow: 0 14px 44px rgba(20, 32, 57, .16);
+}
+.scene-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 0 0 6px; font-size: 13px;
+}
+.scene-panel-close {
+  border: 0; background: transparent; cursor: pointer; color: var(--muted);
+  font-size: 17px; line-height: 1; padding: 0 2px;
+}
+.scene-panel-close:hover { color: var(--ink); }
+.scene-group + .scene-group { margin-top: 6px; }
+
+.scene-panel .control-row {
+  display: flex; align-items: center; gap: 9px; padding: 4px 0;
+  font-size: 11.5px;
+}
+.scene-panel .control-row label { flex: 0 0 76px; color: var(--muted); }
+.scene-panel .control-row input[type="range"] { flex: 1; min-width: 0; }
+.scene-panel .control-row .mono { flex: 0 0 52px; text-align: right; }
+.scene-panel h3 {
+  margin: 12px 0 4px; font-size: 10px; text-transform: uppercase;
+  letter-spacing: .07em; color: var(--muted);
+}
+.scene-panel > button { margin-top: 10px; }
+
+/* ------------------------------------------------ the inspector, as tabs
+ *
+ * One identity card and one panel body, replacing a column that stacked up to
+ * thirteen sections — five of them rendered whether or not they had anything
+ * in them. The card never scrolls away: what you selected is the one fact you
+ * need while reading any of the others.
+ */
+.inspector-tabs { display: flex; flex-direction: column; min-height: 0; }
+
+.inspector-identity {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px 11px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel, #fff);
+  margin-bottom: 8px;
+}
+.inspector-identity.empty { color: var(--muted); }
+.inspector-identity-title {
+  display: flex; align-items: center; gap: 7px;
+}
+.inspector-identity-title strong { font-size: 13.5px; letter-spacing: -.01em; }
+.inspector-identity .muted { font-size: 11px; line-height: 1.4; }
+.inspector-identity .mono { font-size: 10.5px; }
+
+.inspector-tabstrip {
+  display: flex; gap: 2px; padding: 3px;
+  background: var(--line); border-radius: 9px;
+  margin-bottom: 9px;
+  /* The strip does not wrap and does not scroll: six labels is the budget, and
+     a seventh tab is a decision to make one of them fit rather than to let the
+     row grow a second line nobody looks at. */
+  overflow: hidden;
+}
+.inspector-tab {
+  flex: 1 1 0; min-width: 0;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 5px 4px; border: none; border-radius: 7px;
+  background: none; color: var(--muted); cursor: pointer;
+  font-size: 11px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.inspector-tab:hover:not(:disabled) { color: var(--ink); }
+.inspector-tab.active {
+  background: #fff; color: var(--ink);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .10);
+}
+/* Disabled, not hidden — a tab that vanishes teaches the user the feature does
+   not exist. The count is what says whether opening it is worth the movement. */
+.inspector-tab:disabled { opacity: .45; cursor: default; }
+.inspector-tab-count {
+  font-size: 9.5px; font-weight: 700; padding: 0 4px;
+  border-radius: 999px; background: var(--blue-soft); color: var(--blue);
+}
+.inspector-tab.active .inspector-tab-count { background: var(--blue-soft); }
+
+.inspector-tabbody {
+  display: flex; flex-direction: column; gap: 8px;
+  min-height: 0;
+}
+/* Same WebKitGTK stale-paint issue as `.rail > *` above, one level deeper:
+   the depiction, exploration and residue/atom panels stack inside this tab
+   body and swap in and out on every selection, which is exactly the reflow
+   this machine's software-compositing WebKit fails to repaint cleanly. The
+   overlap the user hit — a note box's text printed over the Findings
+   header below it — was inside this body, not at the rail's top level, so
+   the isolation has to reach here too. */
+.inspector-tabbody > * { transform: translateZ(0); }
+/* Inside a tab the panels have already been introduced by the tab's label, so
+   their own headings are the second time you are told the same thing. */
+.inspector-tabbody > .panel > h2:first-child { font-size: 11px; color: var(--muted); }
+
+/* ================================================================ NEW COMPONENTS */
+/* Selections panel (left sidebar) */
+.selections-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.selections-panel .panel-header {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.selections-panel h2 { margin: 0; font-size: 13px; }
+.icon-btn {
+  border: 1px solid var(--line); background: var(--white);
+  border-radius: 6px; padding: 5px; cursor: pointer;
+  color: var(--ink); display: flex; align-items: center; justify-content: center;
+}
+.icon-btn:hover { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
+.icon-btn.delete:hover { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+.selection-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
+.selection-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--paper); }
+.selection-item.hidden { opacity: 0.4; }
+.selection-row { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: default; }
+.selection-color { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+.selection-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.selection-name-edit { flex: 1; min-width: 0; border: 1px solid var(--blue); background: var(--white); border-radius: 4px; padding: 2px 6px; font-size: 11.5px; }
+.selection-count { font-size: 10.5px; white-space: nowrap; }
+
+/* Hierarchy/Sequence combined panel */
+.hierarchy-sequence {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hierarchy-sequence-tabs {
+  display: flex; gap: 2px; padding: 2px;
+  background: var(--line); border-radius: 8px;
+  margin-bottom: 8px;
+}
+.hierarchy-seq-tab {
+  flex: 1; padding: 5px 8px; border: none; border-radius: 6px;
+  background: none; color: var(--muted); cursor: pointer;
+  font-size: 11px; font-weight: 600;
+}
+.hierarchy-seq-tab:hover:not(.active) { color: var(--ink); background: var(--white); }
+.hierarchy-seq-tab.active { background: var(--white); color: var(--blue); }
+.hierarchy-sequence-body { flex: 1; min-height: 0; overflow-y: auto; }
+
+/* Right sidebar: residue inspector */
+.residue-inspector {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.inspector-header {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.inspector-header h2 { margin: 0; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+.view-toggle {
+  border: 1px solid var(--line); background: var(--white);
+  border-radius: 6px; padding: 5px; cursor: pointer;
+  color: var(--ink); display: flex; align-items: center; justify-content: center;
+}
+.view-toggle:hover { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
+
+.residue-2d-view, .residue-mini3d-view {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+}
+.mini3d-placeholder {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 20px; text-align: center;
+}
+
+/* Bottom drawer */
+.bottom-drawer {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  min-height: 0;
+  max-height: 35vh;
+  overflow: hidden;
+  transition: max-height 180ms ease, opacity 180ms ease;
+}
+.bottom-drawer.collapsed {
+  max-height: 0;
+  opacity: 0;
+  border-top: none;
+}
+
+/* Focus selection checkbox (shared) */
+.focus-selection {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11.5px; white-space: nowrap;
+}
+.focus-selection input { accent-color: var(--blue); }
+
+/* Chip */
+.chip {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--blue-soft);
+  color: var(--blue); font-weight: 600;
+}
+
+/* Notice spanning full width */
+.notice[style*="gridColumn"] {
+  grid-column: 1 / -1;
+  padding: 8px 12px;
+  background: var(--gold-soft);
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+
+
+
+/* WebKit stale-paint fix */
+.rail > * { transform: translateZ(0); }
+.inspector-tabbody > * { transform: translateZ(0); }
+
+/* ------------------------------------------------------------- splash */
+/* Covers the screen while the backend starts, then fades *over* the first
+   real screen. Motion is decoration only: every rule here is removed by the
+   reduced-motion block at the top of this file, and the component's timers
+   dismiss it either way. */
+.splash {
+  position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center;
+  background: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, var(--paper) 55%, #e9f0fb 100%);
+  transition: opacity .65s ease, transform .65s ease, filter .65s ease;
+}
+.splash.leaving { opacity: 0; transform: scale(1.035); filter: blur(4px); pointer-events: none; }
+.splash-glow {
+  position: absolute; width: 520px; height: 520px; border-radius: 50%; filter: blur(70px);
+  background: conic-gradient(from 90deg, #cddcff, #ffe9bd, #d9f2ea, #cddcff); opacity: .55;
+  animation: splash-spin 14s linear infinite;
+}
+.splash-core { position: relative; text-align: center; display: flex; flex-direction: column;
+               align-items: center; gap: 4px; }
+.splash-mark { width: 92px; height: 92px; object-fit: contain;
+               animation: splash-rise .9s cubic-bezier(.2,.7,.2,1) both, splash-breathe 3.2s ease-in-out .9s infinite; }
+.splash-name { margin: 14px 0 0; font-size: 34px; letter-spacing: .32em; font-weight: 700;
+               padding-left: .32em; animation: splash-rise .9s cubic-bezier(.2,.7,.2,1) .12s both; }
+.splash-tag { margin: 0; color: var(--muted); letter-spacing: .14em; text-transform: uppercase;
+              font-size: 11px; animation: splash-rise .9s cubic-bezier(.2,.7,.2,1) .24s both; }
+.splash-bar { width: 180px; height: 3px; border-radius: 3px; background: var(--line);
+              overflow: hidden; margin-top: 26px; animation: splash-rise .9s ease .4s both; }
+.splash-bar span { display: block; height: 100%; width: 40%; border-radius: 3px; background: var(--blue);
+                   animation: splash-slide 1.4s ease-in-out infinite; }
+.splash-status { margin: 8px 0 0; color: var(--faint); font-size: 11.5px;
+                 animation: splash-rise .9s ease .5s both; }
+@keyframes splash-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes splash-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+@keyframes splash-spin { to { transform: rotate(360deg); } }
+@keyframes splash-slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(380%); } }
+
+/* ------------------------------------------- screen-to-screen entrance */
+.app-enter { animation: app-enter .6s cubic-bezier(.2,.7,.2,1) backwards; }   /* `both` would keep a transform alive after it ends, and WebKit then anchors every fixed descendant to .app */
+@keyframes app-enter { from { opacity: 0; transform: translateY(10px) scale(.995); } to { opacity: 1; transform: none; } }
+
+/* ------------------------------------------------------ saved selections */
+.selections-save { display: flex; gap: 6px; margin-bottom: 10px; }
+.selections-save input { flex: 1; padding: 6px 8px; font-size: 12.5px; }
+.selections-error { color: var(--red); font-size: 12px; margin: 0 0 8px; }
+.selection-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.selection-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; }
+.selection-item:hover { background: var(--blue-soft); }
+.selection-color { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.selection-use { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 0;
+                background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.selection-name-edit { flex: 1; padding: 3px 6px; }
+.selection-item .link { background: none; border: 0; color: var(--faint); font-size: 11px; cursor: pointer; }
+.selection-item .link:hover { color: var(--red); }
+
+/* ------------------------------------------------------------ copilot */
+/* A docked drawer, not a floating card: opening it makes room on the right so
+   a selection the copilot makes is visible beside the answer that announced it. */
+#root { transition: padding-right .28s cubic-bezier(.2,.7,.2,1); }
+html.copilot-open #root { padding-right: var(--cp-width); }
+:root { --cp-width: 404px; }
+
+.cp-launch {
+  --knot-halo: var(--ink);
+  position: fixed; right: 18px; bottom: 18px; z-index: 40; display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 16px 10px 13px; border-radius: 999px; border: 0; cursor: pointer;
+  background: var(--ink); color: #fff; font-weight: 600; box-shadow: 0 10px 30px rgba(22,32,51,.28);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.cp-launch:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(22,32,51,.34); }
+.cp-launch .cp-dot { position: absolute; top: 7px; right: 9px; }
+
+.cp-dot { width: 7px; height: 7px; border-radius: 50%; background: #2fbf8f; display: inline-block;
+          box-shadow: 0 0 0 3px rgba(47,191,143,.18); flex: none; }
+.cp-dot.off { background: var(--faint); box-shadow: none; }
+
+.cp {
+  position: fixed; top: 0; right: 0; bottom: 0; width: var(--cp-width); max-width: 92vw; z-index: 40; display: flex; flex-direction: column;
+  background: #fff; border-left: 1px solid var(--line-strong); box-shadow: -18px 0 50px rgba(22,32,51,.07);
+  animation: cp-in .32s cubic-bezier(.2,.7,.2,1) both;
+}
+@keyframes cp-in { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.cp-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 14px; border-bottom: 1px solid var(--line); }
+.cp-mark { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--ink); flex: none;
+  background: linear-gradient(160deg, #fff 0%, var(--blue-soft) 100%); border: 1px solid var(--line-strong); }
+.cp-title { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
+.cp-title strong { font-size: 15px; letter-spacing: -.02em; }
+.cp-model { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--muted);
+            font-size: 11.5px; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-model:hover { color: var(--ink); }
+.cp-actions { display: flex; gap: 2px; }
+.cp-actions button { width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--muted);
+                     display: grid; place-items: center; cursor: pointer; }
+.cp-actions button:hover:not(:disabled) { background: var(--blue-soft); color: var(--ink); }
+.cp-actions button.on { background: var(--blue-soft); color: var(--blue); }
+.cp-actions button:disabled { opacity: .35; cursor: default; }
+
+.cp-body { flex: 1; overflow-y: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 12px; }
+.cp-body h3 { margin: 0; font-size: 16px; letter-spacing: -.015em; }
+.cp-lead { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.cp-fine { margin: 0; color: var(--faint); font-size: 11.5px; line-height: 1.5; }
+.cp-error { margin: 0; color: var(--red); font-size: 12.5px; word-break: break-word; }
+
+/* setup */
+.cp-card { border: 1px solid var(--line-strong); border-radius: 12px; padding: 12px 13px; display: flex; flex-direction: column; gap: 9px; background: #fff; }
+.cp-card p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.cp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cp-card-head strong { font-size: 13.5px; }
+.cp-tag { font-size: 11px; color: var(--muted); background: var(--paper); border: 1px solid var(--line); padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.cp-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.cp-field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
+.cp-field span { color: var(--faint); }
+.cp-field input, .cp-field select, .cp-composer textarea {
+  font: inherit; color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 9px; background: #fff;
+}
+.cp-field input:focus, .cp-field select:focus, .cp-composer textarea:focus { outline: 2px solid rgba(47,111,237,.35); outline-offset: 1px; border-color: var(--blue); }
+.cp-card button, .cp-waiting button { border: 1px solid var(--line-strong); background: #fff; border-radius: 8px; padding: 7px 12px; font-weight: 600; font-size: 12.5px; }
+.cp-card button:hover, .cp-waiting button:hover { background: var(--blue-soft); }
+.cp-card button.cp-primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.cp-card button.cp-primary:hover:not(:disabled) { background: #2a63d6; }
+.cp-card button:disabled { opacity: .5; cursor: default; }
+.cp-api summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; list-style: none; }
+.cp-api summary::-webkit-details-marker { display: none; }
+.cp-api[open] summary { margin-bottom: 4px; }
+.cp-waiting { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); padding: 2px 2px; }
+.cp-waiting button { margin-left: auto; }
+.cp-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--blue); animation: cp-rot .8s linear infinite; }
+@keyframes cp-rot { to { transform: rotate(360deg); } }
+
+/* conversation */
+.cp-log { gap: 14px; }
+.cp-empty { margin: auto 0; padding: 8px 2px; display: flex; flex-direction: column; gap: 10px; }
+.cp-empty p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; max-width: 36ch; }
+.cp-suggest { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.cp-suggest button { text-align: left; border: 1px solid var(--line-strong); background: #fff; border-radius: 10px; padding: 8px 11px; font-size: 12.5px; color: var(--ink);
+                     transition: border-color .15s ease, background .15s ease; }
+.cp-suggest button:hover:not(:disabled) { border-color: var(--blue); background: var(--blue-soft); }
+.cp-suggest button:disabled { opacity: .5; cursor: default; }
+.cp-msg.user { align-self: flex-end; max-width: 86%; background: var(--ink); color: #fff; border-radius: 14px 14px 4px 14px; padding: 8px 12px; }
+.cp-msg.user p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.cp-msg.assistant { align-self: stretch; display: flex; flex-direction: column; gap: 8px; }
+.cp-md { font-size: 13.5px; line-height: 1.6; color: var(--ink); }
+.cp-md p { margin: 0 0 8px; } .cp-md p:last-child { margin-bottom: 0; }
+.cp-md ul, .cp-md ol { margin: 0 0 8px; padding-left: 20px; } .cp-md li { margin: 2px 0; }
+.cp-md code { background: var(--paper); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+.cp-md pre { background: var(--ink); color: #e8eefc; padding: 10px 12px; border-radius: 10px; overflow-x: auto; margin: 0 0 8px; }
+.cp-md pre code { background: none; border: 0; padding: 0; color: inherit; }
+.cp-md .md-heading { font-weight: 700; }
+
+/* what the copilot actually did: one row per tool call, coloured by the tool's own status */
+.cp-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cp-step { border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; background: var(--paper); padding: 0 9px; }
+.cp-step.ok { border-left-color: #2fbf8f; } .cp-step.warn { border-left-color: var(--gold); } .cp-step.bad { border-left-color: var(--red); }
+.cp-step-row { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 6px 0; text-align: left; font-size: 12px; }
+.cp-step-icon { display: grid; place-items: center; color: var(--muted); }
+.cp-step.ok .cp-step-icon { color: #1f9a73; } .cp-step.bad .cp-step-icon { color: var(--red); } .cp-step.warn .cp-step-icon { color: var(--rust); }
+.cp-step-label { font-weight: 600; flex: 1; }
+.cp-step-status { color: var(--muted); font-size: 11px; }
+.cp-step-summary { margin: -2px 0 6px 21px; font-size: 11.5px; color: var(--muted); word-break: break-word; }
+.cp-step-args { margin: 0 0 8px; font-size: 10.5px; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; overflow-x: auto; }
+.cp-typing { display: inline-flex; gap: 4px; padding: 6px 2px; }
+.cp-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); animation: cp-bounce 1.1s ease-in-out infinite; }
+.cp-typing i:nth-child(2) { animation-delay: .15s; } .cp-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes cp-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-4px); opacity: 1; } }
+
+.cp-composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); background: #fff; }
+.cp-composer textarea { flex: 1; resize: none; line-height: 1.45; max-height: 140px; border-radius: 12px; padding: 9px 12px; }
+.cp-composer textarea:disabled { background: var(--paper); }
+.cp-send { width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--blue); color: #fff; display: grid; place-items: center; cursor: pointer; flex: none;
+           transition: transform .12s ease, opacity .15s ease; }
+.cp-send:hover:not(:disabled) { transform: scale(1.06); }
+.cp-send:disabled { opacity: .35; cursor: default; }
+.cp-send.stop { background: var(--ink); }
+.cp-send.stop:disabled { opacity: .6; }
+
+.cp-memory { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.cp-memory li { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; display: flex; flex-direction: column; gap: 5px; align-items: flex-start; }
+.cp-memory p { margin: 0; font-size: 12.5px; line-height: 1.5; }
+.cp-link { background: none; border: 0; color: var(--muted); font-size: 11.5px; cursor: pointer; padding: 0; align-self: flex-start; }
+.cp-link:hover { color: var(--blue); }
+
+/* ------------------------------------------------------------- home */
+/* The first screen. Instrument, not brochure: a fine graticule, one large
+   orbital figure with a ruler, and a fetch bar that is the loudest thing on the
+   page. All motion here is the orbits turning; the type does not animate. */
+.home { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
+        grid-template-rows: 1fr auto; align-items: center; overflow: hidden; padding: 0 clamp(28px, 6vw, 96px); }
+.home-grid { position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 36px 36px; mask-image: radial-gradient(75% 85% at 72% 45%, #000 0%, transparent 78%);
+  -webkit-mask-image: radial-gradient(75% 85% at 72% 45%, #000 0%, transparent 78%); opacity: .8; }
+.home-main { position: relative; grid-column: 1; max-width: 640px; padding: 40px 0; display: flex; flex-direction: column; }
+.home-brand { display: flex; align-items: center; gap: 10px; margin-bottom: clamp(28px, 7vh, 64px); }
+.home-brand img { width: 34px; height: 34px; object-fit: contain; }
+.home-brand span { font-weight: 800; letter-spacing: .3em; font-size: 15px; }
+.home-brand small { color: var(--muted); font-size: 12.5px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
+.home-title { margin: 0; font-size: clamp(42px, 5.4vw, 72px); line-height: 1; letter-spacing: -.04em; font-weight: 700; }
+.home-lead { margin: 16px 0 28px; max-width: 46ch; color: var(--muted); font-size: 15px; line-height: 1.6; }
+
+/* the fetch bar, large */
+.fetch-hero { max-width: 560px; min-width: 0; }
+.fetch-hero .fetch-row { gap: 0; background: #fff; border: 1px solid var(--line-strong); border-radius: 14px; padding: 6px 6px 6px 16px;
+  box-shadow: 0 10px 34px rgba(22,32,51,.08); transition: border-color .15s ease, box-shadow .15s ease; }
+.fetch-hero .fetch-row:focus-within { border-color: var(--blue); box-shadow: 0 10px 34px rgba(47,111,237,.16), 0 0 0 3px rgba(47,111,237,.14); }
+.fetch-hero .fetch-row label { font-size: 12px; color: var(--muted); font-weight: 600; padding-right: 10px; margin-right: 10px; border-right: 1px solid var(--line-strong); }
+.fetch-hero .fetch-row input { width: auto; border: 0; background: none; outline: none; font-size: 17px; padding: 10px 6px; box-shadow: none; }
+.fetch-hero .fetch-row input:focus, .fetch-hero .fetch-row input:focus-visible { outline: none; box-shadow: none; }
+.fetch-hero .fetch-row button { border-radius: 10px; padding: 11px 20px; background: var(--ink); color: #fff; border: 0; font-weight: 600; }
+.fetch-hero .fetch-row button:disabled { opacity: .45; }
+.fetch-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.fetch-examples button { border: 1px solid var(--line-strong); background: rgba(255,255,255,.7); border-radius: 999px; padding: 3px 11px; font-size: 12px; color: var(--ink); }
+.fetch-examples button b { font-family: ui-monospace, Menlo, monospace; font-weight: 600; margin-right: 3px; }
+.fetch-examples button:hover:not(:disabled) { border-color: var(--blue); background: var(--blue-soft); }
+.fetch-hero .fetch-status, .fetch-hero .fetch-error { margin-top: 10px; }
+
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 34px; }
+.home-action { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; min-width: 170px; flex: 1 1 170px; max-width: 220px;
+  padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: rgba(255,255,255,.72); backdrop-filter: blur(4px);
+  transition: border-color .15s ease, transform .15s ease, background .15s ease; }
+.home-action strong { font-size: 13.5px; } .home-action span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.home-action:hover { border-color: var(--blue); background: #fff; transform: translateY(-1px); }
+
+.home-recents { margin-top: 26px; }
+.home-recents h2 { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.home-recents ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.home-recents button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 8px 11px; border: 1px solid var(--line);
+  border-radius: 10px; background: rgba(255,255,255,.6); text-align: left; }
+.home-recents button:hover { border-color: var(--blue); background: #fff; }
+.home-recents strong { font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-recents span { font-size: 11px; color: var(--faint); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.home-pipeline { position: relative; grid-column: 1 / -1; padding: 0 0 22px; }
+
+/* the one orchestrated moment on this screen: the main column settles in once */
+.home-main > * { animation: home-in .7s cubic-bezier(.2,.7,.2,1) both; }
+.home-main > :nth-child(2) { animation-delay: .06s; } .home-main > :nth-child(3) { animation-delay: .12s; }
+.home-main > :nth-child(4) { animation-delay: .18s; } .home-main > :nth-child(5) { animation-delay: .26s; }
+.home-main > :nth-child(6) { animation-delay: .32s; }
+@keyframes home-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.home-field { animation: home-field-in 1.4s ease both .1s; }
+@keyframes home-field-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 980px) {
+  .home { grid-template-columns: 1fr; }
+  .home-field { width: 100%; opacity: .35; } .home-ruler { display: none; }
+}
+
+/* ------------------------------------------------------- one moon, one planet */
+/* A printed-plate orrery: ink on paper, one warm body. Light falls from the
+   upper left on every sphere. Layers, back to front: far half of the rings and
+   the moon when it is behind (z1), the planet (z2), near half of the rings (z3),
+   the moon when it is in front (z4). */
+.home-field { position: absolute; right: 0; top: 0; bottom: 64px; width: 56%; display: grid; place-items: center; padding: 2% 3% 0 0; }
+.mx { margin: 0; position: relative; width: min(100%, 70vh); display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
+.mx-stage { position: relative; width: 100%; height: 0; padding-bottom: 100%; flex: none; }
+.mx-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+.mx-orbit { z-index: 1; overflow: visible; } .mx-planet { z-index: 2; }
+
+
+/* The moon: a rendered sprite (disc + haze cloud), moved by transform only. */
+.mx-moon { position: absolute; left: 0; top: 0; width: var(--moon-box); padding: 0; border: 0; background: none; border-radius: 50%; cursor: pointer;
+  transform: translate3d(-50%, -50%, 0); will-change: transform; transition: opacity .3s ease; touch-action: none; }
+.mx-moon::before { content: ""; display: block; padding-bottom: 100%; }          /* square, without aspect-ratio */
+.mx-spin { position: absolute; inset: 0; pointer-events: none; background: url(/art/titan-spin.webp) 0 0 / 800% 600% no-repeat; transition: filter .2s ease; }
+.mx-moon { pointer-events: none; }                                    /* the sprite's square is not clickable ... */
+.mx-moon::after { content: ""; position: absolute; inset: 28%; border-radius: 50%; pointer-events: auto; }   /* ... only the disc is */
+.mx-moon[data-side="back"] { opacity: .7; }
+.mx-moon:hover .mx-spin, .mx-moon:focus-visible .mx-spin { filter: brightness(1.1) saturate(1.1); }
+.mx-moon:focus-visible { outline: 2px solid var(--blue); outline-offset: -18%; border-radius: 50%; }
+.mx-label { position: absolute; left: 50%; top: 82%; transform: translate(-50%, 0); white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--ink);
+  background: #fff; border-radius: 6px; padding: 2px 8px; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
+.mx-moon:hover .mx-label, .mx-moon:focus-visible .mx-label { opacity: 1; }
+
+.mx figcaption { display: flex; align-items: baseline; gap: 10px; align-self: flex-start; margin-left: 4%; }
+.mx figcaption strong { font-size: 15px; letter-spacing: .02em; } .mx figcaption span { color: var(--muted); font-size: 12.5px; }
+
+/* A scratch project says so, quietly, and offers to be saved. */
+.temp-tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--gold); color: #8a5d00; background: rgba(217,154,24,.1);
+  font-size: 10.5px; font-style: normal; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
+
+/* The moon can be taken and spun round its orbit. */
+.mx-moon::after { cursor: grab; }
+.mx-moon[data-grab="1"], .mx-moon[data-grab="1"]::after { cursor: grabbing; }
+.mx-moon[data-grab="1"] .mx-label { opacity: 0; }
+
+/* ----------------------------------------------------------------- Knot, inside */
+/* the left edge is a handle: drag to resize, double-click to reset */
+.cp-resize { position: absolute; left: -4px; top: 0; bottom: 0; width: 9px; cursor: col-resize; z-index: 2; }
+.cp-resize::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .15s ease; }
+.cp-resize:hover::after, .cp-resize:focus-visible::after, .cp-resize.dragging::after { background: var(--blue); }
+.cp-resize:focus-visible { outline: none; }
+html.knot-resizing { user-select: none; cursor: col-resize; }
+html.knot-resizing iframe { pointer-events: none; }
+
+.cp-log-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cp-log-wrap > .cp-log { flex: 1; min-height: 0; }
+.cp-jump { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: #fff; color: var(--ink); font-size: 12px; font-weight: 600;
+  box-shadow: 0 8px 22px rgba(22,32,51,.16); cursor: pointer; animation: cp-pop .2s ease both; }
+.cp-jump:hover { border-color: var(--blue); color: var(--blue); }
+@keyframes cp-pop { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+.cp-hint { margin: 0; padding: 0 14px 10px; text-align: center; font-size: 10.5px; color: var(--faint); background: #fff; }
+
+/* empty state */
+.cp-empty { align-items: flex-start; }
+.cp-empty-mark { width: 62px; height: 62px; border-radius: 18px; display: grid; place-items: center; color: var(--ink); margin-bottom: 2px;
+  background: linear-gradient(160deg, #fff 0%, var(--blue-soft) 100%); border: 1px solid var(--line-strong); box-shadow: 0 10px 26px rgba(47,111,237,.12); }
+.cp-connect-cta { margin-top: 4px; padding: 9px 14px; border-radius: 10px; border: 0; background: var(--blue); color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; }
+.cp-connect-cta:hover { background: #2a63d6; }
+
+/* connected banner on the setup screen */
+.cp-connected { display: flex; flex-direction: column; gap: 10px; padding: 12px 13px; border-radius: 12px; border: 1px solid rgba(47,191,143,.4); background: var(--green-soft); }
+.cp-connected strong { display: block; font-size: 13.5px; color: #11705c; }
+.cp-connected span { font-size: 12px; color: var(--muted); word-break: break-all; }
+.cp-connected button { border: 1px solid var(--line-strong); background: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+.cp-connected button:hover { background: var(--blue-soft); }
+
+/* what Knot did: one quiet line, open by itself only when something needs you */
+.cp-group { border: 1px solid var(--line); border-radius: 10px; background: var(--paper); overflow: hidden; }
+.cp-group.has-problem { border-color: rgba(217,154,24,.55); background: var(--gold-soft); }
+.cp-group-head { width: 100%; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 0; background: none; font-size: 12px; font-weight: 600; color: var(--ink); text-align: left; cursor: pointer; }
+.cp-group-sum { margin-left: auto; font-weight: 500; color: var(--muted); font-size: 11.5px; }
+.cp-chev { display: grid; place-items: center; color: var(--muted); transition: transform .15s ease; }
+.cp-chev.open { transform: rotate(90deg); }
+.cp-group .cp-steps { padding: 0 8px 8px; }
+.cp-group .cp-step { background: #fff; }
+
+/* the turn in progress */
+.cp-live { gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(180deg, #fff, var(--paper)); }
+.cp-live-head { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.cp-spin.sm { width: 11px; height: 11px; border-width: 2px; }
+.cp-step.run { border-left-color: var(--blue); }
+.cp-step.run .cp-step-status { color: var(--blue); }
+
+/* errors, said so a person can act */
+.cp-err { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(201,74,84,.35); background: var(--red-soft); }
+.cp-err strong { font-size: 13px; color: #a2323d; }
+.cp-err p { margin: 0; font-size: 12.5px; color: var(--ink); line-height: 1.5; }
+.cp-err details { font-size: 11.5px; color: var(--muted); }
+.cp-err summary { cursor: pointer; }
+.cp-err pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 11px; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.cp-retry { align-self: flex-start; margin-top: 4px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line-strong); background: #fff; font-weight: 600; font-size: 12px; cursor: pointer; }
+.cp-retry:hover { border-color: var(--blue); color: var(--blue); }
+
+/* per-message tools appear on hover or focus, so they never crowd a reading */
+.cp-msg-tools { display: flex; gap: 4px; opacity: 0; transition: opacity .15s ease; margin-top: -2px; }
+.cp-msg.assistant:hover .cp-msg-tools, .cp-msg-tools:focus-within { opacity: 1; }
+.cp-msg-tools button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px; border: 0; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.cp-msg-tools button:hover { background: var(--blue-soft); color: var(--ink); }
+
+/* keyboard focus is visible everywhere in the drawer */
+.cp button:focus-visible, .cp summary:focus-visible { outline: 2px solid rgba(47,111,237,.55); outline-offset: 2px; border-radius: 8px; }
+@media (prefers-reduced-motion: reduce) { .cp, .cp-jump, .cp-spin, .cp-typing i { animation: none !important; } }
+
+/* ------------------------------------------------ viewport HUD (selection mode) */
+/* what floats at the top-left of the canvas, stacked so two controls never sit on each other; it leaves the
+   top-right to the confidence key and wraps rather than running under it in a narrow window */
+.hud-stack {
+  position: absolute; top: 10px; left: 10px; z-index: 8; display: flex; flex-direction: column;
+  align-items: flex-start; gap: 6px; max-width: calc(100% - 262px);
+}
+.viewport-hud {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 3px 12px 3px 8px;
+  background: rgba(255,255,255,.92); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: var(--shadow-soft); backdrop-filter: blur(4px); font-size: 12px;
+}
+.viewport-hud .selection-level { margin-left: 0; padding-left: 0; border-left: 0; }
+.viewport-hud .focus-selection { padding-left: 10px; border-left: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+
+/* ------------------------------------------------------------ rail, tidier */
+.rail { padding: 12px; gap: 10px; }
+.panel.workspace-status { padding: 8px 12px; }
+.workspace-status .status-line { margin-bottom: 0; }
+.workspace-status > p.muted, .workspace-status > .detail-summary { margin: 4px 0 0; font-size: 11.5px; line-height: 1.45; }
+.workspace-status .status-actions:empty { display: none; }
+/* seven tabs do not fit one line at 280-380 px: let them wrap into two tidy rows rather than clip */
+.inspector-tabstrip { flex-wrap: wrap; overflow: visible; }
+.inspector-tab { flex: 1 1 auto; padding: 5px 9px; overflow: visible; text-overflow: clip; }
+
+/* after a failed fetch, three real entries to try: one click instead of a guess */
+.fetch-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.fetch-suggest button { border: 1px solid var(--line-strong); background: var(--white); border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--ink); }
+.fetch-suggest button:hover { border-color: var(--blue); background: var(--blue-soft); }
+.fetch-suggest b { font-family: ui-monospace, Menlo, monospace; font-weight: 600; margin-right: 3px; }
+
+/* ---------------------------------------------- predicted-model confidence key */
+.confidence-legend {
+  position: absolute; top: 10px; right: 10px; z-index: 8; width: 230px; padding: 10px 12px 9px;
+  background: rgba(255,255,255,.94); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: var(--shadow-soft); backdrop-filter: blur(4px); font-size: 12px;
+}
+.confidence-legend header { display: flex; flex-direction: column; gap: 1px; margin-bottom: 7px; }
+.confidence-legend header strong { font-size: 12.5px; }
+.confidence-legend .confidence-desc { color: var(--ink); font-size: 11.5px; }
+.confidence-legend ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.confidence-legend li { display: grid; grid-template-columns: 14px 1fr auto 34px; align-items: center; gap: 7px; }
+.confidence-legend li i { width: 14px; height: 14px; border-radius: 4px; }
+.confidence-legend .confidence-range { font-size: 10.5px; }
+.confidence-legend .confidence-share { text-align: right; font-variant-numeric: tabular-nums; }
+.confidence-legend footer { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
+.confidence-legend .confidence-note { margin: 6px 0 0; font-size: 10.5px; line-height: 1.35; }
+
+/* ------------------------------------------------- asymmetric unit / assembly */
+.unit-switch {
+  display: flex; align-items: center; gap: 4px; padding: 3px 6px 3px 10px;
+  background: rgba(255,255,255,.92); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: var(--shadow-soft); backdrop-filter: blur(4px); font-size: 12px;
+}
+.unit-label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; margin-right: 4px; }
+.unit-option { border: 1px solid transparent; background: transparent; color: var(--muted); padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600; }
+.unit-option:hover:not(:disabled) { background: var(--paper); }
+.unit-option.active { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+
+/* ------------------------------------------------------------- command line */
+.cmdline {
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px;
+  /* the right 120px belong to the Knot launcher that floats over the corner */
+  padding: 5px 120px 5px 14px; background: var(--white); border-top: 1px solid var(--line);
+}
+.cmdline-prompt { color: var(--blue); font-weight: 700; font-family: ui-monospace, Menlo, monospace; }
+.cmdline input {
+  flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink);
+  font: 13px ui-monospace, Menlo, Consolas, monospace; padding: 3px 0; caret-color: var(--blue);
+}
+.cmdline input::placeholder { color: var(--faint); }
+.cmdline:focus-within { box-shadow: inset 0 2px 0 var(--blue); }
+.cmdline-hint { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 48%; }
+.cmdline-answer {
+  position: absolute; left: 10px; right: 10px; bottom: calc(100% + 6px); z-index: 30; padding: 8px 34px 8px 12px;
+  background: #fff; border: 1px solid var(--line-strong); border-left: 3px solid var(--green, #2f9e44);
+  border-radius: 8px; box-shadow: var(--shadow-soft); font-size: 12.5px; max-height: 38vh; overflow: auto;
+}
+.cmdline-answer.bad { border-left-color: var(--red, #e03131); background: #fff8f8; }
+.cmdline-answer p { margin: 2px 0; white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+.cmdline-close { position: absolute; top: 4px; right: 6px; border: 0; background: none; font-size: 16px; color: var(--muted); }
+
+/* ------------------------------------------------------- inspector rail, organised */
+/* A flex column that scrolls must not let its children shrink: the tab block was squeezed to 0 px,
+   its content spilled out (3,800 px of it) and printed over the panel below. */
+.rail > * { flex: none; }
+/* Under Inspect the rail does not scroll: the status card, the identity card and the tab strip stay put,
+   and only the open tab's body scrolls. */
+.rail.rail-inspect { overflow: hidden; }
+.rail.rail-inspect > .inspector-tabs { flex: 1 1 0; min-height: 0; }
+.inspector-tabs { overflow: hidden; }
+.inspector-identity, .inspector-tabstrip { flex: none; }
+.inspector-tabbody { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 2px 12px 0; }
+.inspector-tabbody > * { flex: none; }
+
+/* Explore: one collapsible section per thing the selection has an answer for */
+.fold { border: 1px solid var(--line); border-radius: 10px; background: var(--white); }
+.fold > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; font-size: 12px; font-weight: 650; color: var(--ink); user-select: none;
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: "\25B8"; color: var(--muted); font-size: 10px; width: 10px; }
+.fold[open] > summary::before { content: "\25BE"; }
+.fold > summary:hover { background: var(--blue-soft); border-radius: 10px; }
+.fold-note {
+  margin-left: auto; min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-weight: 400; font-size: 11px;
+}
+.fold > .panel {
+  border: 0; box-shadow: none; background: none; margin: 0; padding: 0 12px 10px; border-radius: 0;
+}
+/* the fold's own title already says what the section is */
+.fold > .panel > h2:first-child, .fold > .panel > h2:first-of-type { display: none; }
+/* contacts can run to hundreds: keep the list a window, not a wall */
+.exploration-panel .hit-list { max-height: 220px; overflow-y: auto; padding-right: 4px; }
+.exploration-panel details > p { margin: 4px 0; }
+.exploration-panel .exploration-method, .exploration-panel details > p.mono { font-size: 10.5px; color: var(--muted); }
+/* the run record */
+.inspector-tabbody .findings { max-height: none; }
+
+/* "not known yet" rows: one line each; the reason opens on click/focus instead of printing five lines apiece */
+.inspector .known.unknown { cursor: pointer; }
+.inspector .known.unknown dd { min-width: 0; }
+.inspector .known.unknown dd .muted {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic;
+}
+.inspector .known.unknown:focus { outline: none; background: var(--blue-soft); border-radius: 6px; }
+.inspector .known.unknown:focus dd .muted { white-space: normal; overflow: visible; }
+.inspector .facts > .known.unknown > dt { color: var(--faint, var(--muted)); }

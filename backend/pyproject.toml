@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "titan"
+version = "0.1.0"
+description = "Scientific compiler for MD toolkit system preparation"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.9",
+    "gemmi>=0.6",
+]
+
+[project.optional-dependencies]
+validation = ["parmed>=4.3"]
+ligands = ["rdkit>=2024.3"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+titan = "titan.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/titan"]
+
+[tool.pytest.ini_options]
+testpaths = ["../tests"]
+asyncio_mode = "auto"
+markers = [
+    "slow: integration tests that run real MD toolkit tools on large systems",
+    "toolkit: requires a discoverable MD toolkit installation",
+]

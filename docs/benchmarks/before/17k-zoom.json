@@ -1,0 +1,163 @@
+{
+  "label": "17k/zoom",
+  "scenario": "zoom",
+  "url": "file:///home/girias/projects/MDsimplify/viewer/index.html?titan-test-api=1",
+  "scene": "/tmp/titanbench/17k.json",
+  "scene_bytes": 2279744,
+  "scene_load_ms": 635,
+  "first_visible_frame_ms": 580,
+  "renderer": [
+    {
+      "type": "2d",
+      "width": 300,
+      "height": 150
+    }
+  ],
+  "seconds": 8.66,
+  "raf_requests": 632,
+  "frames_entered": 632,
+  "fps": 73,
+  "draw_calls": 6304832,
+  "draw_calls_per_second": 728124.7,
+  "draw_calls_per_frame": 9976,
+  "instanced_draw_calls": 0,
+  "instances_drawn": 0,
+  "arc_fills": 5071168,
+  "strokes": 1233664,
+  "buffer_uploads": 0,
+  "buffer_bytes": 0,
+  "sub_buffer_uploads": 0,
+  "sub_buffer_bytes": 0,
+  "texture_uploads": 0,
+  "texture_bytes": 0,
+  "readpixels": 0,
+  "framebuffer_binds": 0,
+  "cpu_frame_ms_mean": 6.09,
+  "cpu_frame_ms_max": 10.7,
+  "js_heap_mb": 34.8,
+  "rss_total_mb": 1413,
+  "rss_by_process": [
+    {
+      "kind": "browser",
+      "pid": 1215288,
+      "rssKb": 223264,
+      "pssKb": 112475,
+      "privateKb": 85656
+    },
+    {
+      "kind": "browser",
+      "pid": 1215292,
+      "rssKb": 2140,
+      "pssKb": 239,
+      "privateKb": 156
+    },
+    {
+      "kind": "browser",
+      "pid": 1215293,
+      "rssKb": 2144,
+      "pssKb": 248,
+      "privateKb": 160
+    },
+    {
+      "kind": "zygote",
+      "pid": 1215303,
+      "rssKb": 63740,
+      "pssKb": 13295,
+      "privateKb": 740
+    },
+    {
+      "kind": "zygote",
+      "pid": 1215304,
+      "rssKb": 63808,
+      "pssKb": 10140,
+      "privateKb": 164
+    },
+    {
+      "kind": "utility",
+      "pid": 1215336,
+      "rssKb": 109812,
+      "pssKb": 36476,
+      "privateKb": 20448
+    },
+    {
+      "kind": "gpu-process",
+      "pid": 1215334,
+      "rssKb": 286444,
+      "pssKb": 138758,
+      "privateKb": 94508
+    },
+    {
+      "kind": "zygote",
+      "pid": 1215307,
+      "rssKb": 18460,
+      "pssKb": 2496,
+      "privateKb": 248
+    },
+    {
+      "kind": "broker",
+      "pid": 1215506,
+      "rssKb": 46124,
+      "pssKb": 20556,
+      "privateKb": 3840
+    },
+    {
+      "kind": "utility",
+      "pid": 1215428,
+      "rssKb": 51000,
+      "pssKb": 7822,
+      "privateKb": 1944
+    },
+    {
+      "kind": "renderer",
+      "pid": 1215448,
+      "rssKb": 94348,
+      "pssKb": 20518,
+      "privateKb": 7320
+    },
+    {
+      "kind": "renderer",
+      "pid": 1215468,
+      "rssKb": 226700,
+      "pssKb": 136493,
+      "privateKb": 111772
+    },
+    {
+      "kind": "renderer",
+      "pid": 1215469,
+      "rssKb": 99216,
+      "pssKb": 22626,
+      "privateKb": 8480
+    },
+    {
+      "kind": "renderer",
+      "pid": 1215495,
+      "rssKb": 90180,
+      "pssKb": 20538,
+      "privateKb": 8528
+    },
+    {
+      "kind": "renderer",
+      "pid": 1215673,
+      "rssKb": 69524,
+      "pssKb": 13415,
+      "privateKb": 5868
+    }
+  ],
+  "gpu": {
+    "process_sm": {
+      "mean": 5.2,
+      "max": 12
+    },
+    "process_fb_mb_max": 113,
+    "display_server_sm": {
+      "mean": 10,
+      "max": 25
+    },
+    "device_sm": {
+      "mean": 33.8,
+      "max": 45
+    },
+    "process_samples": 5,
+    "note": "process_sm is this browser tree only; device_sm includes every GPU client"
+  }
+}

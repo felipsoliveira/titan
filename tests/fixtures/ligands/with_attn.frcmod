@@ -1,0 +1,14 @@
+Remark line goes here
+MASS
+
+BOND
+c3-nx  300.00   1.470       ATTN, need revision
+
+ANGLE
+c3-nx-c3   50.000     109.500   ATTN, need revision
+
+DIHE
+
+IMPROPER
+
+NONBON

@@ -1,0 +1,27 @@
+Remark line goes here
+MASS
+
+BOND
+
+ANGLE
+c1-os-p5   57.887     120.270   Calculated with empirical approach for c1-os-p5
+c2-c1-os   70.990     179.370   same as c2-c1-o , penalty score=  5.5
+n1-c2-n2   77.907     118.985   Calculated with empirical approach for n1-c2-n2
+c1-n2-c2   88.828     119.640   Calculated with empirical approach for c1-n2-c2
+n2-c1-nh   72.682     137.120   Calculated with empirical approach for n2-c1-nh
+
+DIHE
+
+IMPROPER
+c1-c2-c2-os         1.1          180.0         2.0          Using the default value
+c2-c2-c2-o          1.1          180.0         2.0          Using the default value
+c2-nh-c2-os         1.1          180.0         2.0          Using the default value
+c2-n2-c2-nh         1.1          180.0         2.0          Using the default value
+c2-c2-c2-n2         1.1          180.0         2.0          Using the default value
+c2-n1-c2-n2         1.1          180.0         2.0          Using the default value
+c1-c2-nh-c2         1.1          180.0         2.0          Using the default value
+
+NONBON
+
+
+
