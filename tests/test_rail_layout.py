@@ -60,5 +60,23 @@ def test_toolbar_sequence_tree_and_2d_open_their_tab_instead_of_a_flag_nobody_re
     assert "useState" not in TABS.split("export function InspectorTabs")[1].split("return (")[0]
 
 
-def test_the_inspector_rail_starts_proportional_to_the_window():
-    assert "window.innerWidth * 0.27" in APP
+def test_the_inspector_rail_starts_compact_and_leaves_room_for_the_viewport():
+    assert "window.innerWidth * 0.23" in APP
+    assert "initial: 150" in APP
+    assert "min: 260, max: 560" in APP
+
+
+def test_the_toolbar_is_a_single_compact_row():
+    toolbar = rule(".toolbar")
+    tool = rule(".tool")
+    assert "flex-wrap: nowrap" in toolbar
+    assert "overflow-x: auto" in toolbar
+    assert "min-height: 38px" in toolbar
+    assert "min-width: 48px" in tool
+    assert "flex-direction: row" in tool
+
+
+def test_the_workspace_rail_uses_compact_spacing():
+    rail = rule(".rail")
+    assert "padding: 10px" in rail
+    assert "gap: 10px" in rail

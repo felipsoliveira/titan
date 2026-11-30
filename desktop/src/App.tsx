@@ -598,16 +598,15 @@ export default function App() {
     selectionAtomsRef.current = new Set(ws.ui.selection?.atom_indices ?? []);
   }, [ws.ui.selection]);
 
-  // Both rails are the user's to size. The bounds are the honest limits of the
-  // content: below ~132 px the pipeline's step labels clip, and above ~720 px
-  // the inspector is wider than anything in it.
-  const pipelineRail = useResizableRail("titan.rail.pipeline", {
-    initial: 178, min: 132, max: 360, edge: "left",
+  // Both rails are the user's to size. The defaults stay compact so the molecule gets
+  // the dominant area; a drag still lets a detailed inspector breathe when needed.
+  const pipelineRail = useResizableRail("titan.rail.pipeline.v2", {
+    initial: 150, min: 132, max: 300, edge: "left",
   });
-  const inspectorRail = useResizableRail("titan.rail.inspector", {
-    // 27% of the window, 300-380 px: a fixed 380 left a 1100 px window with a 540 px viewport. A width the user
-    // has dragged to is stored and wins over this.
-    initial: Math.min(380, Math.max(300, Math.round(window.innerWidth * 0.27))), min: 280, max: 720, edge: "right",
+  const inspectorRail = useResizableRail("titan.rail.inspector.v2", {
+    // ~320 px at the normal 1440 px window: enough for tab labels and facts,
+    // without taking a quarter of the molecule's horizontal field.
+    initial: Math.min(320, Math.max(260, Math.round(window.innerWidth * 0.23))), min: 260, max: 560, edge: "right",
   });
 
   // Refs, not state, because the smoke sequence runs inside one effect and a
