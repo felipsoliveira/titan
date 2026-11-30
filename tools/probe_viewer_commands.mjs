@@ -204,6 +204,51 @@ try {
   await settle();
   check("back at the opening view, the picture is the opening picture", same(await picture(), base), "picture differs after the camera tests");
 
+  // ---- rotation has no end stop: over the pole, and round and round, in both axes
+  const spin = (dx, dy, steps = 20) => ev(`(async () => {
+    const c = document.getElementById('canvas');
+    const at = (type, x, y) => c.dispatchEvent(new PointerEvent(type, { pointerId: 9, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    at('pointerdown', 400, 300);
+    for (let i = 1; i <= ${steps}; i++) at('pointermove', 400 + i * ${dx} / ${steps}, 300 + i * ${dy} / ${steps});
+    at('pointerup', 400 + ${dx}, 300 + ${dy});
+  })()`);
+  await api("setViewpoint({yaw:0.6, pitch:0.28, zoom:1.0})");
+  await spin(0, -400);                                    // 400 px up: 2.4 rad, well past the old 1.35 stop
+  await settle();
+  cam = await camera();
+  check("dragging up keeps going past the pole", Math.abs(cam.target_pitch) > 1.8, `target_pitch=${cam.target_pitch}`);
+  check("and the structure is still drawn, upside down", (await ink()) > 2000, `ink=${await ink()}`);
+  await spin(0, -800);                                    // another 4.8 rad: a full turn and more
+  await settle();
+  check("a full turn over the top is possible", Math.abs((await camera()).target_pitch) > 6.5, `target_pitch=${(await camera()).target_pitch}`);
+  await spin(0, 1200);
+  await settle();
+  check("and back, below the old floor, the other way", (await camera()).target_pitch < 1.0, `target_pitch=${(await camera()).target_pitch}`);
+  await api("setViewpoint({yaw:0.6, pitch:3.14159, zoom:1.0})");     // upside down
+  const upsideDown = (await camera()).target_yaw;
+  await spin(100, 0); await settle();
+  const turned = (await camera()).target_yaw - upsideDown;
+  await api("setViewpoint({yaw:0.6, pitch:0.0, zoom:1.0})");
+  const upright0 = (await camera()).target_yaw;
+  await spin(100, 0); await settle();
+  const turnedUpright = (await camera()).target_yaw - upright0;
+  check("dragging right turns the molecule the same way on screen, upside down or not", turned * turnedUpright < 0,
+        `upside down ${turned.toFixed(3)}, upright ${turnedUpright.toFixed(3)} (opposite signs on yaw = the same direction on screen)`);
+  await spin(8000, 0, 80); await settle();
+  check("sideways has no end either", Math.abs((await camera()).target_yaw) > 20, `target_yaw=${(await camera()).target_yaw}`);
+  const beforeReset = await camera();
+  await post("reset_camera", "{}"); await settle();
+  const back = await camera();
+  const away = (x, y) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y)));
+  check("reset after many spins lands on the opening view", away(back.target_yaw, -0.34) < 1e-3 && away(back.target_pitch, 0.16) < 1e-3,
+        `target_yaw=${back.target_yaw} target_pitch=${back.target_pitch}`);
+  check("and takes the short way: it does not spin back through every turn", Math.abs(back.target_yaw - beforeReset.yaw) <= Math.PI + 1e-6
+        && Math.abs(back.target_pitch - beforeReset.pitch) <= Math.PI + 1e-6, `from yaw=${beforeReset.yaw} to ${back.target_yaw}`);
+  await api("setViewpoint({yaw:0.6, pitch:0.28, zoom:1.0})");
+  await post("reset_camera", "{}"); await api("setViewpoint({yaw:0.6, pitch:0.28, zoom:1.0})");
+  await settle();
+
   // ---- fog as a command
   await act("view.fog", {});
   check("view.fog with no value toggles it on (a button has no value to give)", (await camera()).fog_enabled === true, `fog_enabled=${(await camera()).fog_enabled}`);

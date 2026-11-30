@@ -2065,6 +2065,7 @@ void main() {
   layout(location = 0) in vec3 position;
   layout(location = 1) in vec3 normal;
   layout(location = 2) in vec3 colour;
+  layout(location = 3) in float ao;       // 1 = open sky, down to ~0.2 at the bottom of a cleft
 
   uniform mat4 uView;
   uniform mat4 uProjection;
@@ -2072,6 +2073,7 @@ void main() {
   out vec3 vNormal;
   out vec3 vColour;
   out vec3 vViewPosition;
+  out float vSky;
 
   void main() {
     vec4 viewPosition = uView * vec4(position, 1.0);
@@ -2081,6 +2083,7 @@ void main() {
     vNormal = mat3(uView) * normal;
     vColour = colour;
     vViewPosition = viewPosition.xyz;
+    vSky = ao;
   }`;
 
   const MESH_FRAG = `#version 300 es
@@ -2089,6 +2092,7 @@ void main() {
   in vec3 vNormal;
   in vec3 vColour;
   in vec3 vViewPosition;
+  in float vSky;
 
   uniform float uOpacity;
   uniform float uAmbient;
@@ -2096,7 +2100,7 @@ void main() {
   uniform float uTintAmount;
   uniform int uUniformColour;
   uniform float uRoughness;
-
+  uniform float uOcclusion;     // 0 none .. 1.2 strong: how much of the baked occlusion is shown
   out vec4 fragColour;
 
   void main() {
@@ -2145,8 +2149,14 @@ void main() {
 
     float fresnel = pow(1.0 - max(dot(normal, view), 0.0), 4.5) * 0.10;
 
-    vec3 lit = base * (ambient + keyColour * key + fillColour * fill)
-             + rimColour * rim + vec3(specular) + fresnel * skyColour;
+    // What the rest of the molecule hides from the sky. It takes most of the ambient light and a good part of the key and
+    // the fill (a cleft is dark even where it faces the lamp), and the highlight and the rim not at all: a wet shine
+    // does not sink into a groove. Without it a cleft is shaded like a bump facing the same way.
+    float sky = clamp(1.0 - uOcclusion * (1.0 - vSky), 0.0, 1.0);
+    float direct = mix(1.0, sky, 0.65);
+
+    vec3 lit = base * (ambient * sky + (keyColour * key + fillColour * fill) * direct)
+             + rimColour * rim * sky + vec3(specular) * direct + fresnel * skyColour * sky;
 
     // Filmic roll-off, then gamma: highlights compress instead of clipping.
     lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
@@ -2515,7 +2525,7 @@ void main() {
     const lineUniforms = uniforms(gl, lineProgram, ['uView', 'uProjection']);
     const meshUniforms = uniforms(gl, meshProgram, [
       'uView', 'uProjection', 'uOpacity', 'uAmbient', 'uTint', 'uTintAmount',
-      'uUniformColour', 'uRoughness',
+      'uUniformColour', 'uRoughness', 'uOcclusion',
     ]);
     const cartoonUniforms = uniforms(gl, cartoonProgram, [
       'uView', 'uProjection', 'uAmbient',
@@ -2719,6 +2729,7 @@ void main() {
       meshPosition: gl.createBuffer(),
       meshNormal: gl.createBuffer(),
       meshColour: gl.createBuffer(),
+      meshAo: gl.createBuffer(),
       meshIndex: gl.createBuffer(),
       // The cartoon has its own set. It is not the surface: the two coexist —
       // a translucent envelope over a ribbon is the common picture — and one
@@ -2943,6 +2954,10 @@ void main() {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshColour);
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+      // How much of the sky the vertex sees, one byte (255 = all of it). Baked by the backend from the voxel grid.
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshAo);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, true, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.meshIndex);
       gl.bindVertexArray(null);
     }
@@ -4257,6 +4272,7 @@ void main() {
       gl.uniform1f(meshUniforms.uTintAmount, style.surfaceTintAmount);
       gl.uniform1i(meshUniforms.uUniformColour, style.surfaceUniformColour ? 1 : 0);
       gl.uniform1f(meshUniforms.uRoughness, style.surfaceRoughness);
+      gl.uniform1f(meshUniforms.uOcclusion, style.surfaceOcclusion);
 
       // Ghost mode discards part of the surface with screen-door coverage, so
       // there are no semitransparent layers to sort: kept fragments write
@@ -4659,6 +4675,10 @@ void main() {
         upload(buffers.meshPosition, mesh.position);
         upload(buffers.meshNormal, mesh.normal);
         upload(buffers.meshColour, mesh.colour);
+        // A mesh without occlusion (an older backend) sees the whole sky everywhere, so it draws as it always did.
+        const ao = mesh.ao && mesh.ao.length === mesh.position.length / 3
+          ? mesh.ao : new Uint8Array(mesh.position.length / 3).fill(255);
+        upload(buffers.meshAo, ao);
         // The element buffer is bound through the mesh's own vertex array.
         // Binding ELEMENT_ARRAY_BUFFER while some *other* vertex array is
         // current rewrites that one's index binding, which is a corruption
@@ -4670,7 +4690,7 @@ void main() {
 
         scene.meshIndexCount = mesh.index.length;
         meshBytesLive = mesh.position.byteLength + mesh.normal.byteLength
-                      + mesh.colour.byteLength + mesh.index.byteLength;
+                      + mesh.colour.byteLength + mesh.index.byteLength + ao.byteLength;
         metrics.bufferUploads++;
         metrics.bufferBytes += meshBytesLive;
         return scene.meshIndexCount / 3;
@@ -6718,7 +6738,7 @@ window.TitanScene = (() => {
       }
     }
     if (state.highlighted && state.highlighted.size) {
-      dimOthers = true;
+      // (`dimOthers` already says so: `attenuatesTheStructure` reads `state.highlighted`)
       const residues = state.structure.residues;
       for (let r = 0; r < residues.length; r++) {
         if (!state.highlighted.has(residues[r].id)) continue;
@@ -7549,6 +7569,12 @@ window.TitanScene = (() => {
   //: the pointer cannot return from.
   const PITCH_LIMIT = 1.35;
 
+  /** The same angle as `wanted`, plus or minus whole turns, that is nearest `current`: a reset after a few spins goes the short way. */
+  function nearestTurn(wanted, current) {
+    const turn = Math.PI * 2;
+    return wanted + Math.round((current - wanted) / turn) * turn;
+  }
+
   //: How flat a side chain has to be before its plane is allowed to decide the
   //: view: the spread out of the plane, as a fraction of the spread in it. A
   //: ring is around 0.05 and a branched chain is around 0.5.
@@ -7767,7 +7793,7 @@ window.TitanScene = (() => {
     if (!direction) return false;
 
     const pitch = Math.asin(Math.max(-1, Math.min(1, -direction[1])));
-    state.targetPitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch));
+    state.targetPitch = nearestTurn(Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch)), state.pitch);
     // Yaw is an angle on a circle and the camera interpolates it linearly, so
     // the target is brought within half a turn of where the camera actually
     // is. Otherwise a ten degree turn across the seam animates as the three
@@ -10872,8 +10898,22 @@ window.TitanScene = (() => {
         // Up brings it closer, as in PyMOL. Fifty pixels is one wheel notch of zoom.
         dollyCamera(-dy / 50, false);
       } else {
-        state.targetYaw += dx * 0.006;
-        state.targetPitch = Math.max(-1.35, Math.min(1.35, state.targetPitch + dy * 0.006));
+        // No end stop, over the poles or round the sides: the molecule is turned, not looked at from a rail. Past the pole
+        // the picture is upside down, and a drag to the right must still carry the near side to the right, which on the
+        // yaw axis is the other sign.
+        const upsideDown = Math.cos(state.targetPitch) < 0;
+        state.targetYaw += (upsideDown ? -dx : dx) * 0.006;
+        state.targetPitch += dy * 0.006;
+        // Many turns in, keep the numbers small (a whole number of turns changes nothing on screen).
+        const tidy = Math.PI * 2 * 20;
+        if (Math.abs(state.targetPitch) > tidy) {
+          const shift = Math.sign(state.targetPitch) * tidy;
+          state.targetPitch -= shift; state.pitch -= shift;
+        }
+        if (Math.abs(state.targetYaw) > tidy) {
+          const shift = Math.sign(state.targetYaw) * tidy;
+          state.targetYaw -= shift; state.yaw -= shift;
+        }
         invalidate('camera');
       }
       state.lastX = e.clientX; state.lastY = e.clientY;
@@ -11748,8 +11788,8 @@ window.TitanScene = (() => {
         state.cameraFocus = null;
         state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
-        state.targetYaw = -0.34;
-        state.targetPitch = 0.16;
+        state.targetYaw = nearestTurn(-0.34, state.yaw);
+        state.targetPitch = nearestTurn(0.16, state.pitch);
         if (hidden) hidden.fill(0);
         state.representation = null;
         resetPan();
@@ -14059,8 +14099,8 @@ window.TitanScene = (() => {
         resetPan();
         state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
-        state.targetYaw = -0.34;
-        state.targetPitch = 0.16;
+        state.targetYaw = nearestTurn(-0.34, state.yaw);
+        state.targetPitch = nearestTurn(0.16, state.pitch);
         invalidate('camera');
         orbitEmit('camera_changed', cameraReport(), correlationId);
         return;
@@ -14108,6 +14148,7 @@ window.TitanScene = (() => {
           position: decode(payload.position),
           normal: decode(payload.normal),
           colour: decode(payload.color),
+          ao: payload.ao ? decode(payload.ao) : null,
           index: decode(payload.index),
         });
         state.surfaceMesh = {
