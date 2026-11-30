@@ -952,6 +952,8 @@ window.TitanGL = (() => {
   //: made of real triangles; these impostors write their own depth, which the hardware clamps rather than clips, so
   //: they have to be cut here.
   uniform float uSlabNear;
+  //: The rear section plane, likewise: distance from the camera, 0 for none. What lies beyond it is not drawn.
+  uniform float uSlabFar;
 
   out vec4 fragColour;
 
@@ -980,7 +982,9 @@ void main() {
 
     // The section. A halo is a flat marker at its atom's centre, so it goes with the centre; an atom is cut where
     // its own surface crosses the plane, which is what makes it a section through the sphere and not a pop.
-    if (uSlabNear > 0.0 && (uHaloPass > 0 ? -vCentreView.z : -surface.z) < uSlabNear) discard;
+    float sectionDepth = uHaloPass > 0 ? -vCentreView.z : -surface.z;
+    if (uSlabNear > 0.0 && sectionDepth < uSlabNear) discard;
+    if (uSlabFar > 0.0 && sectionDepth > uSlabFar) discard;
 
     // True depth, so spheres occlude one another exactly and no CPU sort is
     // needed. This is the whole reason the old renderer had to depth-sort
@@ -1328,6 +1332,7 @@ void main() {
 
   uniform mat4 uProjection;
   uniform float uSlabNear;      // the front section plane, as in the sphere pass; 0 for none
+  uniform float uSlabFar;       // the rear one; 0 for none
 
   layout(location = 0) out vec4 fragDepth;   // view-space z, and the colour
   layout(location = 1) out vec4 fragColour;
@@ -1340,6 +1345,7 @@ void main() {
     float zOffset = sqrt(max(limit - squared, 0.0)) * vRadius;
     vec3 surface = vCentreView + vec3(vQuad * vRadius, zOffset);
     if (uSlabNear > 0.0 && -surface.z < uSlabNear) discard;
+    if (uSlabFar > 0.0 && -surface.z > uSlabFar) discard;
 
     vec4 clip = uProjection * vec4(surface, 1.0);
     gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;
@@ -2497,7 +2503,7 @@ void main() {
       'uSelectColour', 'uHighlightColour', 'uFocusColour',
       'uAmbient', 'uFlat',
       'uHaloPass', 'uHaloPixels', 'uHaloFocusPixels', 'uHaloColour',
-      'uPixelA', 'uPixelB', 'uSlabNear',
+      'uPixelA', 'uPixelB', 'uSlabNear', 'uSlabFar',
     ]);
     const bondUniforms = uniforms(gl, bondProgram, [
       'uView', 'uProjection', 'uStyleBondRadius',
@@ -2520,7 +2526,7 @@ void main() {
     ]);
     const surfaceDepthUniforms = surfaceDepthProgram
       ? uniforms(gl, surfaceDepthProgram,
-                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale', 'uSlabNear'])
+                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale', 'uSlabNear', 'uSlabFar'])
       : null;
     const surfaceBlurUniforms = surfaceBlurProgram
       ? uniforms(gl, surfaceBlurProgram,
@@ -3181,6 +3187,8 @@ void main() {
       //: Distance from the camera to the front section plane, 0 for none. It is also the projection's near plane
       //: (real triangles are cut by the hardware); the impostor shaders cut themselves with it. See `uSlabNear`.
       slabNear: 0,
+      //: The rear section plane: distance to it, 0 for none. Also the projection's far plane when set.
+      slabFar: 0,
     };
 
     const viewMatrix = identity();
@@ -3415,16 +3423,19 @@ void main() {
       gl.viewport(0, 0, width, height);
     }
 
-    let slabUploaded = -1;
-    /** Hand the section plane to the two programs that draw their own depth. Per program state, so only on change. */
+    let slabUploaded = -1, slabFarUploaded = -1;
+    /** Hand the section planes to the two programs that draw their own depth. Per program state, so only on change. */
     function uploadSlab() {
-      if (camera.slabNear === slabUploaded) return;
+      if (camera.slabNear === slabUploaded && camera.slabFar === slabFarUploaded) return;
       slabUploaded = camera.slabNear;
+      slabFarUploaded = camera.slabFar;
       gl.useProgram(sphereProgram);
       gl.uniform1f(sphereUniforms.uSlabNear, camera.slabNear);
+      gl.uniform1f(sphereUniforms.uSlabFar, camera.slabFar);
       if (surfaceDepthProgram) {
         gl.useProgram(surfaceDepthProgram);
         gl.uniform1f(surfaceDepthUniforms.uSlabNear, camera.slabNear);
+        gl.uniform1f(surfaceDepthUniforms.uSlabFar, camera.slabFar);
       }
     }
 
@@ -5807,6 +5818,9 @@ window.TitanScene = (() => {
     //: How much of the structure's depth has been cut away from the front, 0..SLAB_MAX. A view, not an edit: it
     //: moves the section plane and nothing else, and it is not remembered across a new structure.
     slab: 0,
+    //: The same from behind: the fraction of the depth cut away from the back. With `slab` it leaves a slice; the two
+    //: never add up to more than SLAB_MAX.
+    slabBack: 0,
     dragging: false, moved: false, lastX: 0, lastY: 0,
     hovered: null, selected: null,
     // Development only. Non-zero makes the ribbon builder keep its frames and
@@ -6389,9 +6403,27 @@ window.TitanScene = (() => {
    * there, and it is all there again at zero.
    */
   function slabCamera(notches) {
-    const next = Math.max(0, Math.min(SLAB_MAX, state.slab + notches * SLAB_STEP));
+    const next = Math.max(0, Math.min(SLAB_MAX - state.slabBack, state.slab + notches * SLAB_STEP));
     if (next === state.slab) return;
     state.slab = next;
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** The rear plane, moved the same way (Alt + wheel): positive `notches` cuts in from behind. */
+  function slabBackCamera(notches) {
+    const next = Math.max(0, Math.min(SLAB_MAX - state.slab, state.slabBack + notches * SLAB_STEP));
+    if (next === state.slabBack) return;
+    state.slabBack = next;
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** Set the section outright (a command, a test). The front keeps what it asks for; the back gets what is left of SLAB_MAX. */
+  function setSection(front, back) {
+    if (Number.isFinite(front)) state.slab = Math.max(0, Math.min(SLAB_MAX, front));
+    if (Number.isFinite(back)) state.slabBack = Math.max(0, back);
+    state.slabBack = Math.min(state.slabBack, SLAB_MAX - state.slab);
     state.focusAnimation = null;
     invalidate('camera');
   }
@@ -6399,16 +6431,19 @@ window.TitanScene = (() => {
   /** The chip that says part of the structure is cut away, and undoes it. Touches the DOM only when the number changes. */
   let slabShown = -1;
   function syncSlabChip() {
-    const percent = Math.round(state.slab * 100);
-    if (percent === slabShown) return;
-    slabShown = percent;
+    const front = Math.round(state.slab * 100), back = Math.round(state.slabBack * 100);
+    const key = front * 1000 + back;
+    if (key === slabShown) return;
+    slabShown = key;
     const chip = document.getElementById('slabChip');
     if (!chip) return;
-    chip.hidden = percent === 0;
-    if (percent > 0) chip.innerHTML = `Section ${percent}% <span class="slab-note">· wheel back or click to restore</span>`;
+    chip.hidden = front === 0 && back === 0;
+    const where = back === 0 ? `Section ${front}%` : front === 0 ? `Section from behind ${back}%` : `Section front ${front}% · back ${back}%`;
+    if (!chip.hidden) chip.innerHTML = `${where} <span class="slab-note">· wheel back or click to restore</span>`;
   }
   document.getElementById('slabChip')?.addEventListener('click', () => {
-    state.slab = 0;
+    state.slab = 0; state.slabBack = 0;
+    state.slabBack = 0;
     invalidate('camera');
   });
 
@@ -6497,6 +6532,7 @@ window.TitanScene = (() => {
       zoom: Number(state.zoom.toFixed(4)),
       //: The fraction of the structure's depth cut away from the front by the wheel; 0 is the whole structure.
       slab: Number(state.slab.toFixed(4)),
+      slab_back: Number(state.slabBack.toFixed(4)),
       fog_enabled: glReady ? !!engine.style.fogEnabled : false,
       // What the last gesture asked for, as opposed to where the smoothing has
       // reached this frame. The two differ for a few hundred milliseconds after
@@ -8957,22 +8993,26 @@ window.TitanScene = (() => {
     // The front section plane. The slab is a fraction of the depth the atoms really occupy along the line of sight
     // (the bounding sphere's diameter is a loose upper bound, and measured against it the first few notches of the
     // wheel cut nothing at all), so every notch removes something, at any zoom and from any side.
-    let plane = 0;
-    if (state.slab > 0) {
+    let plane = 0, rear = 0;
+    if (state.slab > 0 || state.slabBack > 0) {
       const range = viewDepthRange(structure, focus);
       const front = Math.max(distance - range.high, 0);
       const back = Math.max(distance - range.low, front);
       plane = front + state.slab * (back - front);
+      rear = back - state.slabBack * (back - front);
     }
     engine.camera.slabNear = state.slab > 0 ? Math.max(plane, 0.1) : 0;
     if (state.slab > 0) engine.camera.near = Math.max(engine.camera.near, engine.camera.slabNear);
+    // The rear plane is also where the projection ends, which is what cuts the cartoon and the bonds (real triangles).
+    engine.camera.slabFar = state.slabBack > 0 ? Math.max(rear, engine.camera.slabNear + 0.05, 0.2) : 0;
+    if (state.slabBack > 0) engine.camera.far = Math.min(engine.camera.far, engine.camera.slabFar);
 
     engine.draw(state.width, state.height);
   }
 
   /* ------------------------------------------------------------- load */
   function loadScene(scene) {
-    state.slab = 0;
+    state.slab = 0; state.slabBack = 0;
     state.geometry = null;              // the scene route has its own colours; a stale geometry buffer must not shadow them
     forgetAppearanceHistory();
     state.scene = scene;
@@ -9166,7 +9206,7 @@ window.TitanScene = (() => {
    * difference is entirely in objects the WebView never has to allocate.
    */
   function loadGeometry(payload) {
-    state.slab = 0;
+    state.slab = 0; state.slabBack = 0;
     forgetAppearanceHistory();
     const decoded = window.TitanScene.decodeGeometry(payload);
     state.geometry = decoded;
@@ -10708,11 +10748,11 @@ window.TitanScene = (() => {
    * middle of every right-drag pan.
    */
 
-  const MODE_NONE = 0, MODE_ORBIT = 1, MODE_PAN = 2;
+  const MODE_NONE = 0, MODE_ORBIT = 1, MODE_PAN = 2, MODE_ZOOM = 3;
 
   function modeFor(event) {
     if (event.button === 1) return MODE_PAN;                 // middle
-    if (event.button === 2) return MODE_PAN;                 // right, until it is a click
+    if (event.button === 2) return MODE_ZOOM;                // right: zoom as it is dragged, a menu if it is only a click
     if (event.button === 0) return event.shiftKey ? MODE_PAN : MODE_ORBIT;
     return MODE_NONE;
   }
@@ -10828,6 +10868,9 @@ window.TitanScene = (() => {
       }
       if (state.dragMode === MODE_PAN) {
         panCamera(dx, dy);
+      } else if (state.dragMode === MODE_ZOOM) {
+        // Up brings it closer, as in PyMOL. Fifty pixels is one wheel notch of zoom.
+        dollyCamera(-dy / 50, false);
       } else {
         state.targetYaw += dx * 0.006;
         state.targetPitch = Math.max(-1.35, Math.min(1.35, state.targetPitch + dy * 0.006));
@@ -10982,7 +11025,9 @@ window.TitanScene = (() => {
     // Without WebGL there is no section plane (the 2D fallback has no depth buffer to cut), so the wheel keeps zooming.
     if (!glReady) { dollyCamera(-e.deltaY / 100, false); return; }
     const rolled = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-    slabCamera(-rolled / 100);
+    // Alt + wheel is the same plane seen from behind, so a slice of any thickness can be left standing.
+    if (e.altKey) slabBackCamera(-rolled / 100);
+    else slabCamera(-rolled / 100);
   };
   canvas.addEventListener('wheel', onWheel, { passive: false });
   // The chip sits over the canvas; rolling the wheel while the pointer is on it must keep working.
@@ -11662,15 +11707,18 @@ window.TitanScene = (() => {
     if (id === 'view.undo') return undoAppearance();
     if (id === 'view.slab') {
       if (!glReady) return false;                       // no depth buffer to cut in the 2D fallback
-      const amount = Number((options || {}).amount);
-      state.slab = Math.max(0, Math.min(SLAB_MAX, Number.isFinite(amount) ? amount : 0));
-      state.focusAnimation = null;
-      invalidate('camera');
+      const given = options || {};
+      // `amount` is the front plane. `back` is the rear one and, left out, is left as it is (so `clip 40` does not undo
+      // a back plane that was set before it); `clip off` sends both as zero.
+      setSection(Number.isFinite(Number(given.amount)) ? Number(given.amount) : 0,
+                 given.back === undefined ? undefined : Number(given.back));
       return true;
     }
     if (id === 'view.fog') {
       if (!glReady) return false;
-      engine.setFog({ enabled: !!(options || {}).enabled });
+      // A button has no value to give, so with none this is a switch.
+      const given = options || {};
+      engine.setFog({ enabled: given.enabled === undefined ? !engine.style.fogEnabled : !!given.enabled });
       invalidate('style');
       return true;
     }
@@ -11698,7 +11746,7 @@ window.TitanScene = (() => {
       case 'view.reset':
         state.cameraTarget = null;
         state.cameraFocus = null;
-        state.slab = 0;
+        state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
         state.targetYaw = -0.34;
         state.targetPitch = 0.16;
@@ -13341,8 +13389,9 @@ window.TitanScene = (() => {
       // name in one object literal is silently shadowed by the later one. The
       // duplicate compiled, ran, returned undefined and moved nothing — which
       // read as five identical "different angles" in a capture.
-      setViewpoint: ({ yaw, pitch, zoom, pan, slab } = {}) => {
+      setViewpoint: ({ yaw, pitch, zoom, pan, slab, slabBack } = {}) => {
         if (slab !== undefined) state.slab = Math.max(0, Math.min(SLAB_MAX, Number(slab)));
+        if (slabBack !== undefined) state.slabBack = Math.max(0, Math.min(SLAB_MAX - state.slab, Number(slabBack)));
         if (yaw !== undefined) state.yaw = state.targetYaw = Number(yaw);
         if (pitch !== undefined) state.pitch = state.targetPitch = Number(pitch);
         if (zoom !== undefined) state.zoom = state.targetZoom = Number(zoom);
@@ -14008,7 +14057,7 @@ window.TitanScene = (() => {
 
       case 'reset_camera': {
         resetPan();
-        state.slab = 0;
+        state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
         state.targetYaw = -0.34;
         state.targetPitch = 0.16;

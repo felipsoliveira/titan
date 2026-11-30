@@ -154,6 +154,62 @@ try {
   await act("view.slab", { amount: 0 });
   check("view.slab 0 puts the whole structure back", same(await picture(), base) && (await camera()).slab === 0, "picture differs after clip off");
 
+  // ---- the back plane: the far end of the section, so a slice of any thickness can be left standing
+  await act("view.slab", { amount: 0, back: 0.4 });
+  cam = await camera();
+  check("view.slab back sets the rear plane exactly", Math.abs(cam.slab_back - 0.4) < 1e-6 && cam.slab === 0, `slab=${cam.slab} back=${cam.slab_back}`);
+  const cutBack = JSON.parse(await picture()).pixels;
+  check("the rear plane cuts from behind", cutBack < basePixels * 0.9, `${basePixels} -> ${cutBack}`);
+  await act("view.slab", { amount: 0.3, back: 0.3 });
+  const slice = JSON.parse(await picture()).pixels;
+  check("front and back together leave a slice", slice < cutBack && slice > 0, `back only ${cutBack}, both ${slice}`);
+  await act("view.slab", { amount: 0.9, back: 0.9 });
+  cam = await camera();
+  check("the two planes never meet: some of it is always left", cam.slab + cam.slab_back <= 0.96 + 1e-6 && (await ink()) > 50,
+        `slab=${cam.slab} back=${cam.slab_back} ink=${await ink()}`);
+  await act("view.slab", { amount: 0, back: 0 });
+  check("both at zero put everything back", same(await picture(), base), "picture differs after clearing both planes");
+
+  // ---- Alt + wheel is the back plane; the plain wheel stays the front one
+  await wheel(-100, { altKey: true }); await wheel(-100, { altKey: true }); await settle();
+  cam = await camera();
+  check("Alt+wheel moves the back plane only", cam.slab_back > 0.05 && cam.slab === 0, `slab=${cam.slab} back=${cam.slab_back}`);
+  await wheel(-100); await settle();
+  check("the plain wheel moves the front plane only", (await camera()).slab > 0 && Math.abs((await camera()).slab_back - cam.slab_back) < 1e-9, "planes mixed up");
+  await post("reset_camera", "{}"); await settle();     // (`view.reset` would also put the representation back to a cartoon)
+  cam = await camera();
+  check("reset camera clears both planes", cam.slab === 0 && cam.slab_back === 0, `slab=${cam.slab} back=${cam.slab_back}`);
+
+  // ---- the right button, dragged, zooms (a right click without moving still asks for the menu)
+  const drag = (button, dy) => ev(`(async () => {
+    const c = document.getElementById('canvas');
+    const at = (type, y, buttons) => c.dispatchEvent(new PointerEvent(type, { pointerId: 7, button: ${button}, buttons,
+      clientX: 400, clientY: y, bubbles: true, cancelable: true }));
+    at('pointerdown', 300, ${button === 2 ? 2 : 4});
+    for (let i = 1; i <= 10; i++) at('pointermove', 300 + i * ${dy} / 10, ${button === 2 ? 2 : 4});
+    at('pointerup', 300 + ${dy}, 0);
+  })()`);
+  const zoom0 = (await camera()).target_zoom;
+  const pan0 = JSON.stringify((await camera()).pan);
+  await drag(2, -120); await settle();
+  const zoomed = await camera();
+  check("dragging the right button up zooms in", zoomed.target_zoom > zoom0 * 1.1, `target_zoom ${zoom0} -> ${zoomed.target_zoom}`);
+  check("and does not pan", JSON.stringify(zoomed.pan) === pan0, `pan ${pan0} -> ${JSON.stringify(zoomed.pan)}`);
+  await drag(2, 120); await settle();
+  check("dragging it down zooms back out", Math.abs((await camera()).target_zoom - zoom0) < zoom0 * 0.05, `target_zoom=${(await camera()).target_zoom}`);
+  await drag(1, 80); await settle();
+  check("the middle button still pans", JSON.stringify((await camera()).pan) !== pan0, "pan did not change");
+  await api("setViewpoint({yaw:0.6, pitch:0.28, zoom:1.0})");
+  await post("reset_camera", "{}"); await api("setViewpoint({yaw:0.6, pitch:0.28, zoom:1.0})");
+  await settle();
+  check("back at the opening view, the picture is the opening picture", same(await picture(), base), "picture differs after the camera tests");
+
+  // ---- fog as a command
+  await act("view.fog", {});
+  check("view.fog with no value toggles it on (a button has no value to give)", (await camera()).fog_enabled === true, `fog_enabled=${(await camera()).fog_enabled}`);
+  await act("view.fog", {});
+  check("and off again", (await camera()).fog_enabled === false && same(await picture(), base), "fog did not go back off");
+
   // ---- fog as a command
   await act("view.fog", { enabled: true });
   cam = await camera();

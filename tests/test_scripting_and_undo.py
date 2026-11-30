@@ -43,9 +43,30 @@ def test_clip_takes_a_percentage_of_the_depth_and_off():
     expected = [("viewer_apply", {"command_id": "view.slab", "parameters": {"amount": 0.4}})]
     assert calls("clip 40") == expected
     assert calls("slab 40%") == expected
-    assert calls("clip off") == [("viewer_apply", {"command_id": "view.slab", "parameters": {"amount": 0.0}})]
+    # off clears both planes: the viewer leaves a plane alone when it is not mentioned, so off has to mention both
+    assert calls("clip off") == [("viewer_apply", {"command_id": "view.slab", "parameters": {"amount": 0.0, "back": 0.0}})]
     assert calls("clip 0")[0][1]["parameters"]["amount"] == 0.0
     assert calls("clip 96")[0][1]["parameters"]["amount"] == 0.96
+
+
+def test_clip_has_a_rear_plane_too():
+    """`clip back 30` is the far end; `clip 20 back 30` sets both and leaves a slice."""
+    assert calls("clip back 30")[0][1]["parameters"] == {"back": 0.3}
+    assert calls("clip 20 back 30")[0][1]["parameters"] == {"amount": 0.2, "back": 0.3}
+    assert calls("clip 20")[0][1]["parameters"] == {"amount": 0.2}, "no back given: the rear plane is left where it is"
+
+
+def test_the_two_planes_cannot_add_up_to_the_whole_structure():
+    with pytest.raises(CommandError) as caught:
+        parse_command("clip 60 back 50")
+    assert "96" in str(caught.value) and "together" in str(caught.value)
+
+
+def test_the_catalogue_describes_the_rear_plane_and_fog_can_be_a_button():
+    slab = next(c for c in CATALOGUE if c.command_id == "view.slab")
+    assert set(slab.parameters) == {"amount", "back"}
+    fog = next(c for c in CATALOGUE if c.command_id == "view.fog")
+    assert fog.parameters == {}, "no parameter: the scene panel offers it as a switch"
 
 
 def test_the_section_command_names_no_spec_because_it_acts_on_the_scene():
@@ -272,7 +293,7 @@ def test_a_scene_command_that_needs_a_value_is_not_offered_as_a_button():
     app = (ROOT / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
     assert "c.scene && Object.keys(c.parameters).length === 0" in app
     parameterised = [c.command_id for c in CATALOGUE if c.scene and c.parameters]
-    assert sorted(parameterised) == ["view.fog", "view.slab"]
+    assert sorted(parameterised) == ["view.slab"]
 
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium")

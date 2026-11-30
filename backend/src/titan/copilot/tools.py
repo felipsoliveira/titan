@@ -1330,9 +1330,13 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
             return failed("COMMAND_UNAVAILABLE", command.availability.reason or "not available now",
                           status="unsupported")
         parameters = dict(args.get("parameters") or {})
-        if command_id == "view.slab" and "amount" not in parameters:
-            return failed("MISSING_PARAMETER", "view.slab needs parameters.amount, the fraction of the depth to cut "
-                          "away (0 to 0.96)")
+        if command_id == "view.slab":
+            if "amount" not in parameters and "back" not in parameters:
+                return failed("MISSING_PARAMETER", "view.slab needs parameters.amount (the fraction of the depth to cut "
+                              "away from the front) and/or parameters.back (from behind), each 0 to 0.96")
+            if parameters.get("amount", 0) + parameters.get("back", 0) > 0.96 + 1e-9:
+                return failed("SECTION_TOO_DEEP", "front and back planes together can cut at most 0.96 of the depth, so "
+                              "some of the structure is always left")
         if command_id == "view.fog" and "enabled" not in parameters:
             return failed("MISSING_PARAMETER", "view.fog needs parameters.enabled (true or false)")
         ctx.ui.setdefault("viewer_actions", []).append(
@@ -1362,6 +1366,10 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
                 "radius": {"type": "number", "minimum": 1, "maximum": 20},
                 "amount": {"type": "number", "minimum": 0, "maximum": 0.96, "description":
                            "view.slab only: the fraction of the structure's depth to cut away from the front."},
+                "back": {"type": "number", "minimum": 0, "maximum": 0.96, "description":
+                         "view.slab only: the fraction to cut away from behind. With amount, this leaves a slice; "
+                         "amount + back is at most 0.96. A plane you leave out stays where it is; send both as 0 "
+                         "to remove the section."},
                 "enabled": {"type": "boolean", "description": "view.fog only."},
             }},
         }},

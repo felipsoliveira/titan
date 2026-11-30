@@ -1975,7 +1975,7 @@ export default function App() {
           )}
           {ws.ui.geometry && <details className="explore-basics" data-testid="explore-basics">
             <summary>Navigation basics</summary>
-            <p>Drag to rotate · Shift-drag or middle-drag to pan · Wheel to cut through the structure (like PyMOL) · Ctrl-wheel or pinch to zoom.</p>
+            <p>Drag to rotate · Shift-drag or middle-drag to pan · Right-drag to zoom · Wheel cuts the front away (like PyMOL), Alt-wheel the back · Ctrl-wheel or pinch to zoom.</p>
             <p>Click to select · Shift-click to toggle membership · Click background to clear.</p>
             <p>F or double-click to focus · Atom / Residue changes what a click selects.</p>
             <button type="button" onClick={ws.resetCamera}>Reset camera</button>

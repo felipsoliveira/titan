@@ -77,8 +77,9 @@ HELP = {
     "contacts": "contacts | hbonds | clashes [spec]   — analyse; with a spec, select it first and keep the hits that involve it",
     "undo": "undo   — take back the last change (selection, or colour/representation/visibility, whichever came last); "
             "undo selection | undo view   — say which",
-    "clip": "clip <percent> | clip off   — cut the front of the structure away with a section plane (the mouse wheel does "
-            "the same); clip 40 takes the front 40% of its depth, at most " + str(MAX_CLIP_PERCENT),
+    "clip": "clip <percent> | clip back <percent> | clip 20 back 30 | clip off   — cut the structure away with section "
+            "planes (the wheel is the front one, Alt+wheel the back one); clip 40 takes the front 40% of its depth, "
+            "front and back together at most " + str(MAX_CLIP_PERCENT),
     "slab": "slab <percent> | slab off   — same as clip",
     "fog": "fog on | fog off   — fade distant parts toward the background (off by default)",
     "script": "a line may hold several commands separated by ;   — show sticks :ASP; color red :ASP; view :ASP. "
@@ -215,22 +216,43 @@ def _parse_metric(verb: str, rest: list[str]) -> list[Call]:
     return [Call("trajectory_metric", args)]
 
 
-def _parse_clip(verb: str, rest: list[str]) -> list[Call]:
-    if not rest:
-        raise CommandError(f"{verb} what? {verb} 40 cuts the front 40% of the depth away; {verb} off brings it all back")
-    word = rest[0].lower().rstrip("%")
+def _percent(verb: str, token: str) -> float:
+    word = token.lower().rstrip("%")
     if word in ("off", "none", "reset"):
-        percent = 0.0
-    else:
-        try:
-            percent = float(word)
-        except ValueError:
-            raise CommandError(f"{rest[0]!r} is not a percentage: {verb} 40, or {verb} off") from None
-        if percent < 0:
-            raise CommandError(f"{rest[0]!r} is not a percentage: {verb} 40, or {verb} off")
+        return 0.0
+    try:
+        percent = float(word)
+    except ValueError:
+        raise CommandError(f"{token!r} is not a percentage: {verb} 40, {verb} back 30, or {verb} off") from None
+    if percent < 0:
+        raise CommandError(f"{token!r} is not a percentage: {verb} 40, {verb} back 30, or {verb} off")
     if percent > MAX_CLIP_PERCENT:
-        raise CommandError(f"{verb} {rest[0]}: at most {MAX_CLIP_PERCENT} percent, so some of the structure is always left")
-    return [_viewer("view.slab", None, {"amount": round(percent / 100, 4)})]
+        raise CommandError(f"{verb} {token}: at most {MAX_CLIP_PERCENT} percent, so some of the structure is always left")
+    return percent
+
+
+def _parse_clip(verb: str, rest: list[str]) -> list[Call]:
+    """clip <front%> · clip back <%> · clip <front%> back <%> · clip off (both planes)."""
+    if not rest:
+        raise CommandError(f"{verb} what? {verb} 40 cuts the front 40% of the depth away; {verb} back 30 cuts from "
+                           f"behind; {verb} off brings it all back")
+    words = [w.lower() for w in rest]
+    if words[0] in ("off", "none", "reset"):
+        if len(words) > 1:
+            raise CommandError(f"{verb} off takes nothing after it")
+        return [_viewer("view.slab", None, {"amount": 0.0, "back": 0.0})]
+    parameters: dict[str, float] = {}
+    if words[0] != "back":
+        parameters["amount"] = round(_percent(verb, rest[0]) / 100, 4)
+        rest, words = rest[1:], words[1:]
+    if words:
+        if words[0] != "back" or len(words) != 2:
+            raise CommandError(f"{verb}: after the front percentage write back <percent>, for example {verb} 20 back 30")
+        parameters["back"] = round(_percent(verb, rest[1]) / 100, 4)
+    if parameters.get("amount", 0) + parameters.get("back", 0) > MAX_CLIP_PERCENT / 100 + 1e-9:
+        raise CommandError(f"{verb}: front and back together can cut at most {MAX_CLIP_PERCENT} percent, so some of the "
+                           "structure is always left")
+    return [_viewer("view.slab", None, parameters)]
 
 
 def _parse_fog(rest: list[str]) -> list[Call]:

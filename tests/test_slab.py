@@ -40,6 +40,7 @@ def test_the_plain_wheel_moves_the_slab_and_ctrl_wheel_zooms():
     wheel = text[text.index("const onWheel = (e) => {"):text.index("canvas.addEventListener('wheel', onWheel")]
     assert "if (e.ctrlKey)" in wheel and "dollyCamera(" in wheel
     assert "slabCamera(-rolled / 100)" in wheel
+    assert "if (e.altKey) slabBackCamera(-rolled / 100);" in wheel         # the rear plane
     # without WebGL there is no depth buffer to cut, so the wheel must not become a no-op there
     assert "if (!glReady) { dollyCamera(" in wheel
     # the chip sits over the canvas and must not swallow the wheel
@@ -49,17 +50,22 @@ def test_the_plain_wheel_moves_the_slab_and_ctrl_wheel_zooms():
 def test_impostors_are_cut_in_their_own_shader_and_not_only_by_the_projection():
     text = source()
     assert text.count("uniform float uSlabNear;") == 2        # the sphere pass and the surface depth pass
-    assert "(uHaloPass > 0 ? -vCentreView.z : -surface.z) < uSlabNear" in text
+    assert "float sectionDepth = uHaloPass > 0 ? -vCentreView.z : -surface.z;" in text
+    assert "if (uSlabNear > 0.0 && sectionDepth < uSlabNear) discard;" in text
     assert "if (uSlabNear > 0.0 && -surface.z < uSlabNear) discard;" in text
+    # and from behind: the same two places, the same way
+    assert text.count("uniform float uSlabFar;") == 2
+    assert "if (uSlabFar > 0.0 && sectionDepth > uSlabFar) discard;" in text
+    assert "if (uSlabFar > 0.0 && -surface.z > uSlabFar) discard;" in text
     # the billboard sits behind the sphere, or a sphere whose centre is cut would vanish with its far half still showing
     assert text.count("centreView.z - quadBack") == 2
 
 
 def test_a_new_structure_or_a_camera_reset_removes_the_cut():
     text = source()
-    assert "function loadScene(scene) {\n    state.slab = 0;" in text
-    assert "function loadGeometry(payload) {\n    state.slab = 0;" in text
-    assert text.count("state.slab = 0;\n        state.targetZoom = 1;") == 2     # view.reset and reset_camera
+    assert "function loadScene(scene) {\n    state.slab = 0; state.slabBack = 0;" in text
+    assert "function loadGeometry(payload) {\n    state.slab = 0; state.slabBack = 0;" in text
+    assert text.count("state.slab = 0; state.slabBack = 0;\n        state.targetZoom = 1;") == 2     # view.reset and reset_camera
 
 
 def test_the_shipped_copy_matches_the_source():
@@ -89,3 +95,9 @@ def test_the_wheel_cuts_in_a_real_webgl_renderer(tmp_path):
     report = json.loads(result.stdout)
     failures = [f"{step['name']}: {step['detail']}" for step in report["steps"] if not step["ok"]]
     assert not failures, "\n".join(failures)
+
+
+def test_the_hint_names_the_rear_plane_and_the_right_button():
+    app = (ROOT / "desktop" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert "Right-drag to zoom" in app and "Alt-wheel the back" in app
+    assert "MODE_ZOOM" in source() and "dollyCamera(-dy / 50, false)" in source()

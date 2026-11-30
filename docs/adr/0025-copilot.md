@@ -42,12 +42,25 @@ solvent at its level of detail, when the open scene is not the one the
 trajectory was exported from, and when topology and trajectory disagree on atom
 count.
 
+## Since then
+
+- Appearance undo: the viewport keeps 30 snapshots of hidden atoms, representation and colours; `undo` / `undo view` /
+  `undo_last` reach it from the command line and from Knot. Camera, section planes and fog are views, not edits, and are
+  not in it.
+- `command_script` runs several command-line statements as one tool call (all parsed first, stopped at the first failure);
+  a line may also hold several statements separated by `;`.
+- `clip` (front and back section planes) and `fog` as commands.
+- `trajectory_metric`: RMSD, RMSF, radius of gyration and a group distance over the loaded trajectory, with the fit and
+  the measured atoms stated in the result. The interface gets the whole series and draws it under the viewport; the model
+  gets its first 200 values.
+
 ## Not done
 
 - Literature/RAG (Camada B of the master prompt). The copilot says it has none.
-- `expected_revision` conflict detection; a revision counter is returned.
-- Undo for viewport-side changes (colour/representation); only selection undoes.
-- Key persistence (OS keychain); the key is entered per session.
-- Trajectory analyses other than water coordination (RMSD, RMSF, H-bond series).
+- `expected_revision` conflict detection; a revision counter is returned. It would also need the interface's own
+  selection changes to move the counter, which today only tool calls do.
+- Key persistence (OS keychain); the key is entered per session. Needs a dependency (`keyring`) that is not installed.
+- H-bond series over a trajectory.
 - Validation against the real OpenAI/Anthropic APIs: the adapters are tested
   against local HTTP servers that mimic the documented wire format.
+- The cartoon is hollow where a section plane cuts it (no cap).

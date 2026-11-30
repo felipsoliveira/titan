@@ -151,14 +151,14 @@ CATALOGUE: tuple[InspectCommand, ...] = (
              description="Return the camera and visibility to the opening state",
              scene=True),
     _command("view.slab", "Clip", "view", "renderer_only",
-             parameters={"amount": 0.0},
-             description="Cut the front of the structure away with a section plane: 0 shows all of it, 0.5 takes "
-                         "the front half of its depth (the mouse wheel does the same, a notch at a time)",
+             parameters={"amount": 0.0, "back": 0.0},
+             description="Cut the structure away with section planes: amount is the fraction of its depth taken from "
+                         "the front (the mouse wheel), back the fraction taken from behind (Alt + wheel); 0 shows all "
+                         "of it. A plane left out of a command is left where it is",
              scene=True),
     _command("view.fog", "Depth fog", "view", "renderer_only",
-             parameters={"enabled": False},
-             description="Fade distant parts toward the background. Off by default: it washes out the far half "
-                         "of a structure at the usual zoom",
+             description="Switch depth fog on or off: distant parts fade toward the background. Off by default, "
+                         "because at the usual zoom it washes out the far half of a structure",
              scene=True),
     _command("view.undo", "Undo appearance", "view", "renderer_only",
              description="Take back the last change of colour, representation or visibility",
