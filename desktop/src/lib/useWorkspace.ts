@@ -114,7 +114,7 @@ const EMPTY: WorkspaceUi = {
   phase: "empty", geometry: null, model: null, selection: null, menu: null, menuAt: null,
   atom: null, residue: null, component: null, chain: null, depiction: null,
   analysis: null, series: null, environment: [], explorationBusy: false, explorationError: "",
-  focusOnSelection: true, measurements: [], pendingMeasurement: null,
+  focusOnSelection: false, measurements: [], pendingMeasurement: null,
   hierarchy: null, named: [], namedError: "", sequence: [], findings: [], activeFinding: null,
   busy: "", error: "", labelsOn: true, hoveredAtom: -1,
   surfaceOn: false, surfaceMegabytes: 0, surfaceReason: "", traceRadius: 0.42,
@@ -140,7 +140,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
   const pending = useRef<{ id: string; kind: string; have: number } | null>(null);
   const geometryRef = useRef<GeometryPayload | null>(null);
   const selectionQueue = useRef(new SelectionQueue());
-  const focusPreference = useRef(true);
+  const focusPreference = useRef(false);
 
   /* ------------------------------------------------------------- opening */
 
@@ -700,7 +700,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
     (sceneIndex: number, options: { focus?: boolean } = {}) => {
       orbit.send("select_atom_index", {
         scene_atom_index: sceneIndex,
-        focus: options.focus !== false,
+        focus: options.focus === true,
       });
       // select_atom_index emits atom_selected; do not send a duplicate RPC.
       // That event also carries the topology index for reduced-detail scenes.

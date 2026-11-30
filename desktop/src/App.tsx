@@ -1957,7 +1957,7 @@ export default function App() {
                 disabled={!ws.ui.geometry}
                 onChange={requestSelectionLevel}
               />
-              <label className="focus-selection" title="Frame a single selection; Shift-click keeps the camera still. F and double-click always focus.">
+              <label className="focus-selection" title="Off by default: selecting only marks, the camera and the scene stay as they are. Turn on to frame a single selected residue. F and double-click on the sequence always focus.">
                 <input type="checkbox" data-testid="focus-on-selection" checked={ws.ui.focusOnSelection}
                   onChange={event => ws.setFocusOnSelection(event.target.checked)} />
                 Focus on selection
