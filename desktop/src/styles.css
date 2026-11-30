@@ -1480,7 +1480,10 @@ html.copilot-open #root { padding-right: var(--cp-width); }
    the moon when it is in front (z4). */
 .home-field { position: absolute; right: 0; top: 0; bottom: 64px; width: 56%; display: grid; place-items: center; padding: 2% 3% 0 0; }
 .mx { margin: 0; position: relative; width: min(100%, 70vh); display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
-.mx-stage { position: relative; width: 100%; height: 0; padding-bottom: 100%; flex: none; }
+.mx-stage { position: relative; width: 100%; height: 0; padding-bottom: 100%; flex: none; contain: paint; }
+/* `contain: paint` is what makes the moon cheap: without it every moved frame costs ~40% of a core at 60 fps on the
+   CPU-composited WebKitGTK, ~8% with it (measured; the same on a wider wrapper does nothing, it has to be this box).
+   It clips to the stage: only the faintest haze of the sprite (alpha <= 16%) can touch the edge, at the ends of the orbit. */
 .mx-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
 .mx-orbit { z-index: 1; overflow: visible; } .mx-planet { z-index: 2; }
 
@@ -1498,6 +1501,9 @@ html.copilot-open #root { padding-right: var(--cp-width); }
 .mx-label { position: absolute; left: 50%; top: 82%; transform: translate(-50%, 0); white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--ink);
   background: #fff; border-radius: 6px; padding: 2px 8px; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
 .mx-moon:hover .mx-label, .mx-moon:focus-visible .mx-label { opacity: 1; }
+/* near the stage's edge (which clips its paint) the label opens toward the middle instead of being cut */
+.mx-moon[data-edge="left"] .mx-label { left: 28%; transform: none; }
+.mx-moon[data-edge="right"] .mx-label { left: auto; right: 28%; transform: none; }
 
 .mx figcaption { display: flex; align-items: baseline; gap: 10px; align-self: flex-start; margin-left: 4%; }
 .mx figcaption strong { font-size: 15px; letter-spacing: .02em; } .mx figcaption span { color: var(--muted); font-size: 12.5px; }
