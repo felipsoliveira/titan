@@ -55,6 +55,7 @@ import { ExplorationPanel } from "./components/ExplorationPanel";
 import { ConfidenceLegend } from "./components/ConfidenceLegend";
 import { UnitSwitch } from "./components/UnitSwitch";
 import { CommandLine, type CommandResult } from "./components/CommandLine";
+import { SeriesChart } from "./components/SeriesChart";
 import { LogDrawer } from "./components/LogDrawer";
 import { CopilotPanel } from "./components/CopilotPanel";
 import { announceBackend } from "./components/Splash";
@@ -2011,7 +2012,11 @@ export default function App() {
               onClearSurface={ws.clearSurface}
               onSurface={(enabled, options) => ws.setSurface(enabled, options)}
               onTraceRadius={ws.setTraceRadius}
-              sceneCommands={(ws.ui.menu?.commands ?? []).filter((c) => c.scene)}
+              sceneCommands={(ws.ui.menu?.commands ?? []).filter(
+                // A button can only send the command's defaults, so a scene command that needs a value (clip, fog)
+                // lives on the command line and the wheel, not here.
+                (c) => c.scene && Object.keys(c.parameters).length === 0,
+              )}
               onRunCommand={(command) => void ws.run(command)}
               onResetCamera={ws.resetCamera}
               onClose={() => setScenePanelOpen(false)}
@@ -2343,6 +2348,13 @@ export default function App() {
         />
       )}
 
+      {ws.ui.series && (
+        <SeriesChart
+          series={ws.ui.series}
+          onClose={ws.clearSeries}
+          onSeek={manifest ? (frame) => orbit.send("set_frame", { frame }) : undefined}
+        />
+      )}
       <CommandLine run={runCommand} busy={ws.ui.phase === "opening"} />
 
       {selectedStep === "trajectory" && manifest && (

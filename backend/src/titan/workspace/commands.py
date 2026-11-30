@@ -150,6 +150,19 @@ CATALOGUE: tuple[InspectCommand, ...] = (
     _command("view.reset", "Reset view", "view", "renderer_only",
              description="Return the camera and visibility to the opening state",
              scene=True),
+    _command("view.slab", "Clip", "view", "renderer_only",
+             parameters={"amount": 0.0},
+             description="Cut the front of the structure away with a section plane: 0 shows all of it, 0.5 takes "
+                         "the front half of its depth (the mouse wheel does the same, a notch at a time)",
+             scene=True),
+    _command("view.fog", "Depth fog", "view", "renderer_only",
+             parameters={"enabled": False},
+             description="Fade distant parts toward the background. Off by default: it washes out the far half "
+                         "of a structure at the usual zoom",
+             scene=True),
+    _command("view.undo", "Undo appearance", "view", "renderer_only",
+             description="Take back the last change of colour, representation or visibility",
+             scene=True),
 
     # ------------------------------------------------------ representation
     #
@@ -386,7 +399,8 @@ def availability(command: InspectCommand, context: CommandContext) -> Availabili
             "view", "representation", "color", "select", "measure", "analysis",
             "workflow",
         ):
-            if command.command_id not in ("view.reset", "color.reset", "representation.clear"):
+            # A scene-level command acts on the whole scene, so having nothing selected is not a reason to refuse it.
+            if not command.scene and command.command_id != "color.reset":
                 return Availability.no("nothing is selected")
 
     checks = {

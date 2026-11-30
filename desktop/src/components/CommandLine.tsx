@@ -32,7 +32,10 @@ const VERBS: Record<string, string> = {
   contacts: "contacts [spec]",
   hbonds: "hbonds [spec]",
   clashes: "clashes [spec]",
-  undo: "undo",
+  undo: "undo · undo selection · undo view   (the last change, or say which kind)",
+  clip: "clip <percent> · clip off   (cut the front of the structure away, like the mouse wheel)",
+  slab: "slab <percent> · slab off",
+  fog: "fog on | fog off",
   clear: "clear",
   open: "open <PDB id | UniProt accession> [assembly N]",
   fetch: "fetch <PDB id | UniProt accession> [assembly N]",
@@ -123,7 +126,7 @@ export function CommandLine({ run, busy }: { run: (text: string) => Promise<Comm
       <label htmlFor={id} className="cmdline-prompt" aria-hidden="true">›</label>
       <input
         id={id} ref={input} data-testid="command-input" value={value} spellCheck={false} autoComplete="off"
-        placeholder="Type a command — select /A:10-15 · color plddt · show sticks ligand · help   (press / to focus)"
+        placeholder="Type a command — select /A:10-15 · color plddt · show sticks ligand; view sel · clip 40 · help   (press / to focus)"
         disabled={busy} onChange={(e) => { setValue(e.target.value); if (answer) setAnswer(null); }} onKeyDown={onKeyDown}
         aria-label="Command line"
       />

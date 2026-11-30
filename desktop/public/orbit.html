@@ -8973,6 +8973,8 @@ window.TitanScene = (() => {
   /* ------------------------------------------------------------- load */
   function loadScene(scene) {
     state.slab = 0;
+    state.geometry = null;              // the scene route has its own colours; a stale geometry buffer must not shadow them
+    forgetAppearanceHistory();
     state.scene = scene;
     state.which = 'original';
     state.diagnosticsById = new Map(scene.diagnostics.map((d) => [d.id, d]));
@@ -9165,6 +9167,7 @@ window.TitanScene = (() => {
    */
   function loadGeometry(payload) {
     state.slab = 0;
+    forgetAppearanceHistory();
     const decoded = window.TitanScene.decodeGeometry(payload);
     state.geometry = decoded;
 
@@ -11589,7 +11592,99 @@ window.TitanScene = (() => {
     refreshRepresentation();
   }
 
+  /* ------------------------------------------------ appearance undo
+   *
+   * What the structure *looks like* — which atoms are hidden, the representation of the scene and of each atom, the colours —
+   * as opposed to where the camera is. Every command that changes it takes a snapshot first, so Undo works the same whether
+   * the change came from the menu, the command line or Knot: they all arrive here. The camera, the section plane and fog are
+   * views of the picture, not edits of it, and are not part of it.
+   *
+   * Whole-array copies, 5 bytes an atom, thirty deep: 15 MB for a hundred thousand atoms, and no diff logic to get wrong. */
+  const APPEARANCE_COMMAND_IDS = new Set([
+    'view.reset', 'view.isolate', 'view.show_only', 'view.hide', 'view.show_surroundings',
+    'representation.lines', 'representation.sticks', 'representation.ball_and_stick', 'representation.spheres',
+    'representation.backbone', 'representation.cartoon', 'representation.show_sticks', 'representation.hide_sticks',
+    'representation.label', 'representation.clear',
+    'color.element', 'color.chain', 'color.residue', 'color.role', 'color.bfactor', 'color.plddt', 'color.occupancy',
+    'color.charge', 'color.custom', 'color.reset',
+  ]);
+  const APPEARANCE_UNDO_DEPTH = 30;
+  const appearanceUndoStack = [];
+
+  function snapshotAppearance() {
+    if (!state.structure) return null;
+    return {
+      atoms: state.structure.atoms.length,
+      hidden: state.hidden ? state.hidden.slice() : null,
+      atomRepresentation: state.atomRepresentation ? state.atomRepresentation.slice() : null,
+      representation: state.representation,
+      colours: state.colours ? state.colours.slice() : null,
+      cartoonScheme: state.cartoonScheme,
+      // The ribbon's own colours, as drawn. Rebuilding the mesh gives the builder's colours, which are not what
+      // `recolourCartoon` writes, so the scheme alone does not bring a ribbon back to what it was.
+      cartoonColours: state.cartoonMesh && state.cartoonMesh.colour ? state.cartoonMesh.colour.slice() : null,
+    };
+  }
+
+  function restoreAppearance(snap) {
+    // A snapshot taken for another structure (the prepared/original toggle swaps it) must not be written onto this one.
+    if (!snap || !state.structure || snap.atoms !== state.structure.atoms.length) return false;
+    state.hidden = snap.hidden ? snap.hidden.slice() : null;
+    state.atomRepresentation = snap.atomRepresentation ? snap.atomRepresentation.slice() : null;
+    state.representation = snap.representation;
+    state.cartoonScheme = snap.cartoonScheme;
+    refreshRepresentation();
+    if (glReady) {
+      state.colours = snap.colours ? snap.colours.slice() : (state.baseColours ? state.baseColours.slice() : null);
+      if (state.colours) engine.setColours(state.colours);
+    }
+    const mesh = state.cartoonMesh;
+    if (glReady && mesh && mesh.colour && snap.cartoonColours && snap.cartoonColours.length === mesh.colour.length) {
+      mesh.colour.set(snap.cartoonColours);
+      engine.setCartoonColours(mesh.colour);
+    }
+    invalidate('style');
+    return true;
+  }
+
+  function undoAppearance() {
+    while (appearanceUndoStack.length) {
+      if (restoreAppearance(appearanceUndoStack.pop())) return true;
+    }
+    return false;
+  }
+
+  /** A new structure has its own atoms: nothing recorded for the old one can be restored onto it. */
+  function forgetAppearanceHistory() { appearanceUndoStack.length = 0; }
+
   function applyWorkspaceCommand(id, atoms, options) {
+    // Scene-level views first: they touch no atoms, so they are neither recorded nor undoable.
+    if (id === 'view.undo') return undoAppearance();
+    if (id === 'view.slab') {
+      if (!glReady) return false;                       // no depth buffer to cut in the 2D fallback
+      const amount = Number((options || {}).amount);
+      state.slab = Math.max(0, Math.min(SLAB_MAX, Number.isFinite(amount) ? amount : 0));
+      state.focusAnimation = null;
+      invalidate('camera');
+      return true;
+    }
+    if (id === 'view.fog') {
+      if (!glReady) return false;
+      engine.setFog({ enabled: !!(options || {}).enabled });
+      invalidate('style');
+      return true;
+    }
+
+    const before = APPEARANCE_COMMAND_IDS.has(id) ? snapshotAppearance() : null;
+    const applied = applyWorkspaceCommandNow(id, atoms, options);
+    if (applied && before) {
+      appearanceUndoStack.push(before);
+      if (appearanceUndoStack.length > APPEARANCE_UNDO_DEPTH) appearanceUndoStack.shift();
+    }
+    return applied;
+  }
+
+  function applyWorkspaceCommandNow(id, atoms, options) {
     if (!glReady && !state.structure) return false;
     const hidden = ensureHidden();
 
@@ -11810,9 +11905,17 @@ window.TitanScene = (() => {
     // molecule reads past its end and returns `undefined` for every channel.
     if (!state.baseColours || state.baseColours.length !== structure.atoms.length * 3) {
       const base = new Uint8Array(structure.atoms.length * 3);
-      for (let i = 0; i < structure.atoms.length; i++) {
-        const rgb = hexToRgb(structure.atoms[i].color);
-        base[i * 3] = rgb[0]; base[i * 3 + 1] = rgb[1]; base[i * 3 + 2] = rgb[2];
+      const decoded = state.geometry && state.geometry.colour;
+      if (decoded && decoded.length === base.length) {
+        // The geometry route carries its colours as one buffer and gives its atoms no `color` field. Reading the field
+        // here made `color reset` and `color element` paint everything the fallback grey instead of the colours the
+        // structure opened with.
+        base.set(decoded);
+      } else {
+        for (let i = 0; i < structure.atoms.length; i++) {
+          const rgb = hexToRgb(structure.atoms[i].color);
+          base[i * 3] = rgb[0]; base[i * 3 + 1] = rgb[1]; base[i * 3 + 2] = rgb[2];
+        }
       }
       state.baseColours = base;
       state.colours = base.slice();

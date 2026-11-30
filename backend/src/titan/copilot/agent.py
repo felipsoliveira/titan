@@ -53,6 +53,15 @@ approximate a residue, chain or atom.
 - Selecting does not move the camera. Only focus/zoom when the user asks.
 - Resolve names with structure_find_residues before selecting if you are not certain a number or \
 name exists.
+- For a sequence of viewer changes (select, show, colour, focus, clip), use command_script: ONE call with the \
+command-line statements in order (e.g. "select /A:10-15", "show sticks sel", "color red sel", "view sel"). \
+It checks every line before running any and stops at the first failure, so prefer it to many separate calls. \
+view.slab / "clip 40" cuts the front 40% of the depth away (like the mouse wheel); "clip off" restores it.
+- For trajectory questions (how much did it move, which part is flexible, did it unfold, how far apart are two groups) \
+use trajectory_metric: rmsd, rmsf, rg or distance. State what was fitted and what was measured (the result says), \
+never call an RMSD "low" or "high" without that, and say plainly when there is no trajectory loaded.
+- To take back your last change use undo_last (it knows whether the selection or the colours/representation came \
+last). It sends the request to the viewer; say "sent", not "verified".
 
 NUMBERS AND CLAIMS
 - Every number you give comes from a tool result of this conversation, with its unit and, for \
@@ -167,7 +176,7 @@ class Copilot:
     def reset(self) -> None:
         self.messages.clear()
         self._conversation_key = ""
-        self.ctx._undo.clear()
+        self.ctx.reset_history()
 
     # --------------------------------------------------------------- prompt
 
@@ -259,7 +268,7 @@ class Copilot:
             # A different protein is a different conversation: the old tool results describe
             # structure that is no longer open.
             self.messages.clear()
-            self.ctx._undo.clear()
+            self.ctx.reset_history()
             self._conversation_key = key
 
         self.messages.append({"role": "user", "content": user_text})

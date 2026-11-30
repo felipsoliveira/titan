@@ -4,6 +4,7 @@
     show sticks /A:10-15 · cartoon protein · hide water · isolate ligand
     color bfactor · color red :ASP · color #2f6fed /B · color plddt
     view · view /B · zoom ligand · label :ASP · contacts · hbonds /A · undo · help
+    clip 40 · clip off · fog on · show sticks :ASP; color red :ASP; view :ASP   (several commands, one line)
 
 Why it goes through the tools instead of calling the workspace directly: a tool validates its arguments,
 reads the result back, keeps the selection undo stack, and reports what the interface must apply. The
@@ -57,6 +58,11 @@ COLOURS = {
 }
 
 VIEWS = {"focus": "view.focus", "zoom": "view.zoom_to", "center": "view.center", "centre": "view.center"}
+
+#: Commands that act on the scene and take no target. They must not be given the default spec "all".
+SCENE_COMMANDS = frozenset(("view.reset", "view.slab", "view.fog", "view.undo"))
+MAX_CLIP_PERCENT = 96          # the viewer never lets the plane reach the far side, so there is always something to bring back
+METRICS = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance"}
 ANALYSES = {"contacts": "contacts", "hbonds": "hydrogen_bonds", "clashes": "clashes"}
 
 HELP = {
@@ -69,7 +75,19 @@ HELP = {
     "view": "view [spec]   — no spec: reset the camera; with a spec: centre and fit it   (also: focus, zoom, center)",
     "label": "label [spec]   — write the residue names on them",
     "contacts": "contacts | hbonds | clashes [spec]   — analyse; with a spec, select it first and keep the hits that involve it",
-    "undo": "undo   — put the selection back as it was before the last change",
+    "undo": "undo   — take back the last change (selection, or colour/representation/visibility, whichever came last); "
+            "undo selection | undo view   — say which",
+    "clip": "clip <percent> | clip off   — cut the front of the structure away with a section plane (the mouse wheel does "
+            "the same); clip 40 takes the front 40% of its depth, at most " + str(MAX_CLIP_PERCENT),
+    "slab": "slab <percent> | slab off   — same as clip",
+    "fog": "fog on | fog off   — fade distant parts toward the background (off by default)",
+    "script": "a line may hold several commands separated by ;   — show sticks :ASP; color red :ASP; view :ASP. "
+              "The whole line is checked first; it runs in order and stops at the first command that fails.",
+    "rmsd": "rmsd [spec] [fit <spec> | nofit]   — RMSD over the trajectory, after superposing on the backbone of the fit spec "
+            "(default: the spec itself); the chart opens under the viewer",
+    "rmsf": "rmsf [spec] [fit <spec> | nofit]   — per-atom fluctuation (alpha carbons) over the trajectory",
+    "rg": "rg [spec]   — radius of gyration of the spec over the trajectory",
+    "distance": "distance <spec> to <spec>   — distance between the centres of two groups over the trajectory",
     "spec": "specs: /A  /A:10-15  :10-15,20  :12A  :ASP  protein nucleic ligand water ions all sel none · combine with & | ~ ( )",
 }
 
@@ -90,7 +108,7 @@ def _spec(words: list[str], verb: str, *, required: bool = False) -> str | None:
 def _viewer(command_id: str, spec: str | None, parameters: dict | None = None) -> Call:
     """A viewer command. No target means *everything* here, as in ChimeraX (the tool alone means the selection)."""
     args: dict[str, Any] = {"command_id": command_id}
-    if spec or command_id != "view.reset":
+    if spec or command_id not in SCENE_COMMANDS:
         args["spec"] = spec or "all"
     if parameters:
         args["parameters"] = parameters
@@ -166,11 +184,88 @@ def _parse_analysis(verb: str, rest: list[str]) -> list[Call]:
             Call("analysis_run", {"kind": kind, "restrict_to_selection": True})]
 
 
+def _parse_metric(verb: str, rest: list[str]) -> list[Call]:
+    """rmsd/rmsf [spec] [fit <spec>|nofit] · rg [spec] · distance <spec> to <spec>."""
+    metric = verb.lower()
+    if metric == "distance":
+        words = [w.lower() for w in rest]
+        if "to" not in words:
+            raise CommandError("distance between what? Write two groups: distance /B to ions (type help distance)")
+        cut = words.index("to")
+        first, second = _spec(rest[:cut], "distance", required=True), _spec(rest[cut + 1:], "distance", required=True)
+        return [Call("trajectory_metric", {"metric": "distance", "spec": first, "spec_b": second})]
+    args: dict[str, Any] = {"metric": metric}
+    words = list(rest)
+    lowered = [w.lower() for w in words]
+    if metric in ("rmsd", "rmsf"):
+        if "nofit" in lowered:
+            args["fit"] = False
+            words = [w for w in words if w.lower() != "nofit"]
+            lowered = [w.lower() for w in words]
+        if "fit" in lowered:
+            cut = lowered.index("fit")
+            fit_spec = _spec(words[cut + 1:], "fit")
+            if fit_spec is None:
+                raise CommandError("fit what? Name the group to superpose on, for example rmsd /B fit /A (type help rmsd)")
+            args["fit_spec"] = fit_spec
+            words = words[:cut]
+    spec = _spec(words, verb)
+    if spec is not None:
+        args = {"metric": metric, "spec": spec, **{k: v for k, v in args.items() if k != "metric"}}
+    return [Call("trajectory_metric", args)]
+
+
+def _parse_clip(verb: str, rest: list[str]) -> list[Call]:
+    if not rest:
+        raise CommandError(f"{verb} what? {verb} 40 cuts the front 40% of the depth away; {verb} off brings it all back")
+    word = rest[0].lower().rstrip("%")
+    if word in ("off", "none", "reset"):
+        percent = 0.0
+    else:
+        try:
+            percent = float(word)
+        except ValueError:
+            raise CommandError(f"{rest[0]!r} is not a percentage: {verb} 40, or {verb} off") from None
+        if percent < 0:
+            raise CommandError(f"{rest[0]!r} is not a percentage: {verb} 40, or {verb} off")
+    if percent > MAX_CLIP_PERCENT:
+        raise CommandError(f"{verb} {rest[0]}: at most {MAX_CLIP_PERCENT} percent, so some of the structure is always left")
+    return [_viewer("view.slab", None, {"amount": round(percent / 100, 4)})]
+
+
+def _parse_fog(rest: list[str]) -> list[Call]:
+    word = rest[0].lower() if rest else ""
+    if word not in ("on", "off"):
+        raise CommandError("fog on, or fog off")
+    return [_viewer("view.fog", None, {"enabled": word == "on"})]
+
+
+def _parse_undo(rest: list[str]) -> list[Call]:
+    if not rest:
+        return [Call("undo_last", {})]
+    word = rest[0].lower()
+    if word in ("selection", "sel"):
+        return [Call("selection_undo", {})]
+    if word in ("view", "appearance", "color", "colour", "look"):
+        return [Call("appearance_undo", {})]
+    raise CommandError("undo what? undo (the last change), undo selection, or undo view (colour, representation, visibility)")
+
+
+def split_statements(text: str) -> list[str]:
+    """`a; b;; c ;` -> ['a', 'b', 'c']. Specs never contain a semicolon, so this cannot cut one in half."""
+    return [part.strip() for part in (text or "").split(";") if part.strip()]
+
+
 def parse_command(text: str) -> list[Call]:
-    """Text to tool calls. Raises `CommandError`; touches nothing."""
-    text = (text or "").strip()
-    if not text:
+    """Text to tool calls (every statement of the line, in order). Raises `CommandError`; touches nothing."""
+    statements = split_statements(text)
+    if not statements:
         raise CommandError("type a command, for example: select /A:10-15  (type help for the list)")
+    return [call for statement in statements for call in _parse_statement(statement)]
+
+
+def _parse_statement(text: str) -> list[Call]:
+    text = text.strip()
     if text.startswith("~select"):
         return _clear()
     words = text.split()
@@ -183,7 +278,11 @@ def parse_command(text: str) -> list[Call]:
     if verb == "clear":
         return _clear()
     if verb == "undo":
-        return [Call("selection_undo", {})]
+        return _parse_undo(rest)
+    if verb in ("clip", "slab"):
+        return _parse_clip(verb, rest)
+    if verb == "fog":
+        return _parse_fog(rest)
     if verb == "show" or verb in REPRESENTATIONS:
         return _parse_show(verb, rest)
     if verb == "hide":
@@ -201,9 +300,11 @@ def parse_command(text: str) -> list[Call]:
         return [_viewer("representation.label", _spec(rest, "label"))]
     if verb in ANALYSES:
         return _parse_analysis(verb, rest)
+    if verb in METRICS:
+        return _parse_metric(verb, rest)
 
     verbs = ["select", "show", "hide", "isolate", "color", "colour", "view", "focus", "zoom", "center", "label",
-             "contacts", "hbonds", "clashes", "undo", "clear", "help", *REPRESENTATIONS]
+             "contacts", "hbonds", "clashes", "undo", "clear", "help", "clip", "slab", "fog", *METRICS, *REPRESENTATIONS]
     close = difflib.get_close_matches(verb, verbs, n=1, cutoff=0.6)
     hint = f" Did you mean {close[0]!r}?" if close else ""
     raise CommandError(f"unknown command {words[0]!r}.{hint} Type help for the list.")
@@ -220,13 +321,29 @@ def _describe(call: Call, result: dict) -> str:
         verb = {"replace": "Selected", "add": "Added to the selection:", "remove": "Removed from the selection:"}[call.args["mode"]]
         return (f"{verb} {result.get('residues', 0)} residues ({result.get('atoms', 0)} atoms); "
                 f"{selection.get('residues', 0)} selected now.")
+    if tool == "viewer_apply" and call.args.get("command_id") == "view.slab":
+        amount = float(call.args["parameters"]["amount"])
+        return f"Section plane at {round(amount * 100)}% of the depth." if amount else "Section plane removed: all of it is shown."
+    if tool == "viewer_apply" and call.args.get("command_id") == "view.fog":
+        return "Depth fog on." if call.args["parameters"]["enabled"] else "Depth fog off."
     if tool == "viewer_apply":
         label = str(result.get("label") or result.get("command")).rstrip("….")
         return f"{label}: sent for {result['atoms']} atoms." if result.get("atoms") else f"{label}: sent for the whole scene."
+    if tool == "trajectory_metric":
+        unit, count = result.get("unit", "Å"), result.get("frames_sampled", 0)
+        name = METRICS[call.args["metric"]]
+        window = f" ({result['time_range'][0]}–{result['time_range'][1]})" if all(result.get("time_range") or []) else ""
+        if result.get("x_axis") == "atom":
+            return (f"{name} per atom over {count} frames{window}: mean {result['mean']:.2f} {unit}, "
+                    f"max {result['maximum']:.2f} {unit}; {result['measured_atoms']} atoms, {result['fit']}.")
+        return (f"{name} over {count} frames{window}: mean {result['mean']:.2f} {unit}, max {result['maximum']:.2f} {unit}, "
+                f"last {result['values'][-1]:.2f} {unit}; {result['measured_atoms']} atoms, {result['fit']}.")
     if tool == "analysis_run":
         return str(result.get("summary") or f"{result.get('count', 0)} {result.get('kind', 'results')}")
-    if tool == "selection_undo":
+    if tool == "selection_undo" or (tool == "undo_last" and result.get("undid") == "selection"):
         return "Selection restored."
+    if tool in ("appearance_undo", "undo_last"):
+        return "Asked the viewport to take back the last colour, representation or visibility change."
     return "Done."
 
 
@@ -239,7 +356,8 @@ def _help(topic: str | None) -> list[str]:
         return [HELP["color"]]
     if topic:
         return [f"no help for {topic!r}. Topics: " + ", ".join(HELP)]
-    return [HELP[k] for k in ("select", "show", "hide", "isolate", "color", "view", "label", "contacts", "undo", "spec")]
+    return [HELP[k] for k in ("select", "show", "hide", "isolate", "color", "view", "clip", "fog", "label", "contacts",
+                              "rmsd", "distance", "undo", "script", "spec")]
 
 
 def run_text(ctx, tools: dict, text: str) -> dict:
@@ -247,20 +365,36 @@ def run_text(ctx, tools: dict, text: str) -> dict:
     words = (text or "").split()
     if words and words[0].lower() == "help":
         return {"ok": True, "lines": _help(words[1] if len(words) > 1 else None), "ui": []}
+    statements = split_statements(text)
+    owner: list[int] = []            # which statement each call came from
+    calls: list[Call] = []
     try:
-        calls = parse_command(text)
+        for number, statement in enumerate(statements or [""], start=1):
+            parsed = parse_command(statement) if statements else parse_command(text)
+            calls.extend(parsed)
+            owner.extend([number] * len(parsed))
     except CommandError as exc:
         message = str(exc)
-        return {"ok": False, "lines": [message[:1].upper() + message[1:]], "ui": []}
+        lines = [message[:1].upper() + message[1:]]
+        if len(statements) > 1:
+            lines.append(f"(statement {number} of {len(statements)}: {statements[number - 1]!r}; nothing was run)")
+        return {"ok": False, "lines": lines, "ui": []}
+
+    def where(position: int) -> str:
+        if len(statements) < 2:
+            return ""
+        return f"Stopped at statement {owner[position]} of {len(statements)}: {statements[owner[position] - 1]!r}."
 
     lines: list[str] = []
     ui: list[dict] = []
-    for call in calls:
+    for position, call in enumerate(calls):
         result = execute(ctx, tools, call.tool, call.args)
         status = result.get("status")
         if status not in ("success", "dispatched", "partial"):
             error = result.get("error") or {}
             lines.append(error.get("message") or f"{call.tool} returned {status}")
+            if where(position):
+                lines.append(where(position))
             return {"ok": False, "lines": lines, "ui": ui}
         if ctx.ui:
             ui.append({"tool": call.tool, **ctx.ui})

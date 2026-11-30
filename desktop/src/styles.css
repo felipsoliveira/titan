@@ -1701,3 +1701,18 @@ html.knot-resizing iframe { pointer-events: none; }
 .confirm-actions button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
 .confirm-actions button.danger-outline { border-color: var(--red); color: var(--red); }
 .confirm-actions button.danger-outline:hover:not(:disabled) { background: var(--red-soft, #fff1f1); }
+
+/* ---- a trajectory measurement, drawn under the viewport */
+.series { flex: none; background: var(--white); border-top: 1px solid var(--line); padding: 4px 12px 2px; }
+.series header { display: flex; align-items: baseline; gap: 12px; font-size: 12px; min-height: 18px; }
+.series header b { color: var(--ink); white-space: nowrap; }
+.series-def { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.series-hover { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.series header button { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.series header button:hover { color: var(--ink); }
+.series svg { display: block; }
+.series .axis { stroke: var(--line); stroke-width: 1; }
+.series .mean { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
+.series .line { stroke: var(--blue); stroke-width: 1.6; }
+.series .dot { fill: var(--blue); stroke: var(--white); stroke-width: 1.5; }
+.series text { font: 11px ui-monospace, Menlo, monospace; fill: var(--muted); }

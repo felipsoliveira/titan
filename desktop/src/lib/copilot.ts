@@ -42,11 +42,29 @@ export interface ViewerAction {
   atoms: number[];
 }
 
+/** One trajectory measurement, complete, for the chart. The model only ever sees its first values. */
+export interface SeriesResult {
+  metric: "rmsd" | "rmsf" | "rg" | "distance";
+  title: string;
+  unit: string;
+  method: string;
+  /** What the frames were fitted on, or "" when they were not fitted. */
+  fit: string;
+  values: number[];
+  mean: number;
+  maximum: number;
+  x_axis: "frame" | "atom";
+  frames: number[];
+  times: string[];
+  labels: string[];
+}
+
 /** One tool's effect on the interface, in the order the tools ran. */
 export interface CopilotEffect {
   tool: string;
   selection?: Selection;
   analysis?: AnalysisResult;
+  series?: SeriesResult;
   viewer_actions?: ViewerAction[];
   /** A tool saved or changed a named selection; the list must be re-read. */
   named_changed?: boolean;
