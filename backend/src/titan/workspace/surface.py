@@ -67,6 +67,15 @@ MIN_SPACING = 0.25
 MAX_SPACING = 1.0
 DEFAULT_SPACING = 0.4
 
+#: Ambient occlusion. Rays per vertex over the cosine-weighted hemisphere, and how far a ray looks. Seven ångström is the
+#: scale at which a cleft reads as a cleft: a side chain's length, not the width of the whole protein.
+OCCLUSION_RAYS = 16
+OCCLUSION_REACH = 7.0
+#: Never pure black: a vertex that dark is a hole in the picture, not a shadow in it.
+MIN_OCCLUSION_BYTE = 56
+#: Past this many vertices the number of rays is cut, so a whole-complex surface does not trade minutes for shading.
+OCCLUSION_FULL_QUALITY_VERTICES = 400_000
+
 #: Ceilings. Both are refusals with a number rather than a freeze.
 MAX_SURFACE_ATOMS = 60_000
 MAX_GRID_CELLS = 220_000_000
@@ -90,6 +99,9 @@ class SurfaceMesh(BaseModel):
     #: anything an atom can be coloured by, and clicking it can select.
     atom_index: Buffer | None = None  # u32
     index: Buffer | None = None       # u32, 3 per triangle
+    #: How much of the sky each vertex sees, 255 fully open down to `MIN_OCCLUSION_BYTE` at the bottom of a deep cleft.
+    #: Baked here, from the voxel grid the surface was cut from, so that the viewer needs no extra pass to shade crevices.
+    ao: Buffer | None = None          # u8
 
     spacing: float = 0.0
     probe_radius: float = 0.0
@@ -109,7 +121,7 @@ class SurfaceMesh(BaseModel):
         return sum(
             buffer.byte_length
             for buffer in (
-                self.position, self.normal, self.color, self.atom_index, self.index
+                self.position, self.normal, self.color, self.atom_index, self.index, self.ao
             )
             if buffer is not None
         )
@@ -338,6 +350,10 @@ def build_surface(
 
     # Each vertex takes the nearest atom, so the surface can be coloured by
     # element, chain or role without being rebuilt, and a click can select.
+    # Ambient occlusion from the same grid. The molecule is what the field says is inside the contour.
+    solid = (field > level) if kind == "ses" else (field < level)
+    occlusion = _vertex_occlusion(vertices, normals, solid, low, spacing)
+
     nearest = _nearest_atom(np.stack([px, py, pz], axis=1), vertices, grown, spacing)
     palette = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
     vertex_colors = palette[nearest]
@@ -350,6 +366,7 @@ def build_surface(
     mesh.normal = pack(normals.reshape(-1).tolist(), "f32", components=3)
     mesh.color = pack(vertex_colors.reshape(-1).tolist(), "u8", components=3)
     mesh.atom_index = pack(vertex_atoms.tolist(), "u32")
+    mesh.ao = pack(occlusion.tolist(), "u8")
     mesh.index = pack(faces.astype("uint32").reshape(-1).tolist(), "u32", components=3)
 
     mesh.method = {
@@ -367,6 +384,8 @@ def build_surface(
         "vdw": f"van der Waals surface on a {spacing:g} Å grid",
     }[kind]
     mesh.notes = [
+        "ambient occlusion is baked per vertex: rays leave each vertex through the hemisphere above it and darken it by "
+        f"how soon they meet the molecule, within {OCCLUSION_REACH:g} Å",
         f"grid {int(dims[0])}×{int(dims[1])}×{int(dims[2])} at {spacing:g} Å",
         "normals are the distance field's gradient sampled at each vertex, not "
         "the triangles' — shading is smooth independently of the spacing",
@@ -384,6 +403,73 @@ def build_surface(
 
     mesh.elapsed_seconds = round(time.monotonic() - started, 3)
     return mesh
+
+
+def _vertex_occlusion(vertices, normals, solid, low, spacing, *, rays=OCCLUSION_RAYS, reach=OCCLUSION_REACH):
+    """How much of the sky each vertex sees, as a byte per vertex (255 open, `MIN_OCCLUSION_BYTE` at the bottom of a cleft).
+
+    Rays over the cosine-weighted hemisphere of the outward normal march through the voxel grid in steps smaller than a
+    cell. A ray that meets the molecule at distance d (as a fraction `t` of `reach`) contributes `1 - t`: the nearer the
+    wall, the more of that direction is hidden. Deterministic: the directions are a fixed Fibonacci spiral, so the same
+    molecule gives the same bytes on every run.
+    """
+    import numpy as np
+
+    count = len(vertices)
+    if count == 0:
+        return np.zeros(0, dtype=np.uint8)
+    if count > OCCLUSION_FULL_QUALITY_VERTICES:
+        rays = max(6, rays // 2)
+
+    vertices = np.asarray(vertices, dtype=np.float64)
+    normals = np.asarray(normals, dtype=np.float64)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 1e-12)
+    dims = np.array(solid.shape)
+    inverse = 1.0 / spacing
+
+    def blocked(points):
+        cell = np.floor((points - low) * inverse + 0.5).astype(np.int64)
+        inside = np.all((cell >= 0) & (cell < dims), axis=-1)
+        cell = np.clip(cell, 0, dims - 1)
+        return solid[cell[..., 0], cell[..., 1], cell[..., 2]] & inside
+
+    # The normal must point out of the molecule. The sign of a field gradient depends on which way the field grows, so it
+    # is checked against the grid rather than assumed.
+    probe_out = vertices + normals * (1.6 * spacing)
+    normals = np.where(blocked(probe_out)[:, None], -normals, normals)
+
+    golden = np.pi * (3.0 - np.sqrt(5.0))
+    index = np.arange(rays)
+    u = (index + 0.5) / rays
+    radial = np.sqrt(u)
+    local = np.stack([radial * np.cos(golden * index), radial * np.sin(golden * index), np.sqrt(1.0 - u)], axis=1)  # (R, 3)
+
+    start = 1.2 * spacing                      # clear of the vertex's own cell
+    step = 0.75 * spacing
+    distances = np.arange(start, reach, step)  # (K,)
+    fraction = (distances - start) / max(reach - start, 1e-9)
+
+    result = np.empty(count, dtype=np.uint8)
+    chunk = 6000
+    for lo in range(0, count, chunk):
+        hi = min(lo + chunk, count)
+        n = normals[lo:hi]
+        helper = np.where(np.abs(n[:, :1]) > 0.9, np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0, 0.0]]))
+        tangent = np.cross(n, helper)
+        tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-12)
+        bitangent = np.cross(n, tangent)
+        # (V, R, 3): each ray's world direction
+        direction = (local[None, :, 0:1] * tangent[:, None, :] + local[None, :, 1:2] * bitangent[:, None, :]
+                     + local[None, :, 2:3] * n[:, None, :])
+        points = vertices[lo:hi, None, None, :] + direction[:, :, None, :] * distances[None, None, :, None]  # (V, R, K, 3)
+        hit = blocked(points)                                                                              # (V, R, K)
+        first = np.argmax(hit, axis=2)
+        any_hit = hit.any(axis=2)
+        weight = np.where(any_hit, 1.0 - fraction[first], 0.0)                                              # (V, R)
+        sky = 1.0 - weight.mean(axis=1)
+        result[lo:hi] = np.clip(np.round(sky * 255.0), MIN_OCCLUSION_BYTE, 255).astype(np.uint8)
+    return result
 
 
 def _nearest_atom(positions, vertices, radii, spacing):
