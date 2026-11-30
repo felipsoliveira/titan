@@ -15,8 +15,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
-const MIN_VISIBLE_MS = 1200;
-const FADE_MS = 650;
+const MIN_VISIBLE_MS = 800;
+const FADE_MS = 0;
 
 export type BackendSignal = "ready" | "failed";
 

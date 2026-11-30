@@ -1238,13 +1238,14 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 .splash {
   position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center;
   background: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, var(--paper) 55%, #e9f0fb 100%);
-  transition: opacity .65s ease, transform .65s ease, filter .65s ease;
+  transition: none;
 }
-.splash.leaving { opacity: 0; transform: scale(1.035); filter: blur(4px); pointer-events: none; }
+.splash.leaving { opacity: 0; pointer-events: none; }
+/* A soft glow painted once. It used to be a 520px conic gradient under `filter: blur(70px)` that
+   rotated forever: ~100-140% of a core for the whole splash on the software-composited WebKitGTK. */
 .splash-glow {
-  position: absolute; width: 520px; height: 520px; border-radius: 50%; filter: blur(70px);
-  background: conic-gradient(from 90deg, #cddcff, #ffe9bd, #d9f2ea, #cddcff); opacity: .55;
-  animation: splash-spin 14s linear infinite;
+  position: absolute; width: 640px; height: 640px; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(205,220,255,.75), rgba(255,233,189,.38) 45%, rgba(217,242,234,0) 100%);
 }
 .splash-core { position: relative; text-align: center; display: flex; flex-direction: column;
                align-items: center; gap: 4px; }
@@ -1266,8 +1267,11 @@ button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 @keyframes splash-slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(380%); } }
 
 /* ------------------------------------------- screen-to-screen entrance */
-.app-enter { animation: app-enter .6s cubic-bezier(.2,.7,.2,1) backwards; }   /* `both` would keep a transform alive after it ends, and WebKit then anchors every fixed descendant to .app */
-@keyframes app-enter { from { opacity: 0; transform: translateY(10px) scale(.995); } to { opacity: 1; transform: none; } }
+/* No entrance animation. app-enter (translate+scale), the home column stagger and the home-field scale each
+   re-rasterised most of the window every frame on the software-composited WebKitGTK; together they held the
+   web process at ~100% of a core for the first two seconds (measured, tools/boot_cost.py). The class stays so
+   markup and tests do not move. */
+.app-enter { }
 
 /* ------------------------------------------------------ saved selections */
 .selections-save { display: flex; gap: 6px; margin-bottom: 10px; }
@@ -1462,14 +1466,7 @@ html.copilot-open #root { padding-right: var(--cp-width); }
 
 .home-pipeline { position: relative; grid-column: 1 / -1; padding: 0 0 22px; }
 
-/* the one orchestrated moment on this screen: the main column settles in once */
-.home-main > * { animation: home-in .7s cubic-bezier(.2,.7,.2,1) both; }
-.home-main > :nth-child(2) { animation-delay: .06s; } .home-main > :nth-child(3) { animation-delay: .12s; }
-.home-main > :nth-child(4) { animation-delay: .18s; } .home-main > :nth-child(5) { animation-delay: .26s; }
-.home-main > :nth-child(6) { animation-delay: .32s; }
-@keyframes home-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
-.home-field { animation: home-field-in 1.4s ease both .1s; }
-@keyframes home-field-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+/* the home screen appears at once; see the note at .app-enter */
 
 @media (max-width: 980px) {
   .home { grid-template-columns: 1fr; }
