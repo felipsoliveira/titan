@@ -1944,6 +1944,8 @@ void main() {
   //: match the vertex stage — see the note there.
   uniform mediump int uOutlinePass;
   uniform vec3 uOutlineColour;
+  //: 1 while a section plane is cutting the structure: the inside of the ribbon is then on show and is drawn as a cap.
+  uniform int uCapSection;
 
   out vec4 fragColour;
 
@@ -1998,6 +2000,24 @@ void main() {
         fragColour = vec4(gl_FrontFacing ? vec3(0.15, 0.65, 0.95)
                                          : vec3(0.95, 0.25, 0.15), 1.0);
       }
+      return;
+    }
+
+    /* **A cut ribbon is closed, not left hollow.**
+     *
+     * The section planes cut the triangles in hardware, and a ribbon is a thin shell: with its back faces culled, what a
+     * plane leaves is a tube with no inside, and the eye looks straight through the cut into whatever lies behind it,
+     * which reads as the ribbon having been torn open. While a plane is cutting, the faces seen from inside are what the cut
+     * exposes, so they are painted flat in a darker shade of the ribbon's own colour: a solid section, the way PyMOL's cut
+     * ribbons look. Flat on purpose: lit, an inside face would look like a second outside. Same fog and dimming as the rest.
+     */
+    if (uCapSection == 1 && !gl_FrontFacing) {
+      vec3 cap = (vState == 3u ? mix(vColour, uDimColour, uDimAmount) : vColour) * 0.62;
+      if (uFogEnabled == 1) {
+        float depth = length(vViewPosition);
+        cap = mix(cap, uFogColour, clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.001), 0.0, 1.0));
+      }
+      fragColour = vec4(cap, 1.0);
       return;
     }
 
@@ -2544,7 +2564,7 @@ void main() {
       'uDimColour', 'uDimAmount',
       'uFogColour', 'uFogNear', 'uFogFar', 'uFogEnabled',
       'uKey', 'uFill', 'uKeyGain', 'uFillGain', 'uDebugMode',
-      'uOutlinePass', 'uOutlineColour', 'uOutlinePixels', 'uPixelA', 'uPixelB',
+      'uOutlinePass', 'uOutlineColour', 'uOutlinePixels', 'uPixelA', 'uPixelB', 'uCapSection',
     ]);
     const surfaceDepthUniforms = surfaceDepthProgram
       ? uniforms(gl, surfaceDepthProgram,
@@ -3354,6 +3374,7 @@ void main() {
       cartoonFillGain: 0.30,
       //: Development only, and never wired to a control. See `debug` below.
       cartoonDebug: 0,
+      sectionCaps: true,          // close a ribbon that a section plane cuts open; see CARTOON_FRAG
       //: Fog in ångström from the camera, both derived from the structure's own
       //: bounding sphere when a scene loads — never a constant tuned on one
       //: protein. `fogNear` is where fading starts, `fogFar` where geometry has
@@ -4111,8 +4132,11 @@ void main() {
       // The winding view is the one case culling must be off: a triangle wound
       // backwards is exactly the triangle culling removes, so leaving it on
       // would hide the only thing that view exists to show.
-      beginPass({ cull: style.cartoonDebug === 5 ? 0 : gl.BACK });
+      // Cut by a section plane, the inside of the ribbon is on show; it is drawn (as a cap) instead of culled.
+      const cutting = style.sectionCaps && (camera.slabNear > 0 || camera.slabFar > 0);
+      beginPass({ cull: style.cartoonDebug === 5 || cutting ? 0 : gl.BACK });
       gl.useProgram(cartoonProgram);
+      gl.uniform1i(cartoonUniforms.uCapSection, cutting ? 1 : 0);
       gl.bindVertexArray(vao.cartoon);
       gl.uniformMatrix4fv(cartoonUniforms.uView, false, viewMatrix);
       gl.uniformMatrix4fv(cartoonUniforms.uProjection, false, projectionMatrix);
@@ -5324,6 +5348,8 @@ void main() {
        * out afterwards.
        */
       debug: {
+        hasSectionCaps() { return true; },
+        setSectionCaps(on) { style.sectionCaps = !!on; },
         surfaceState() {
           return { available: true, mesh: scene.meshIndexCount > 0, preview: !!style.showSurface, opacity: style.surfaceOpacity };
         },
@@ -13289,6 +13315,8 @@ window.TitanScene = (() => {
       },
 
       /** Which surface is on screen: the built mesh, the screen-space preview, both (which is a bug), and the opacity. */
+      hasSectionCaps: () => !!(engine.debug && engine.debug.hasSectionCaps),
+      setSectionCaps: (on) => { if (engine.debug && engine.debug.setSectionCaps) engine.debug.setSectionCaps(on); },
       getSurfaceState: () => engine.debug && engine.debug.surfaceState ? engine.debug.surfaceState() : { available: false },
 
       getCanvasHistogram: () => {
