@@ -19,6 +19,12 @@ export interface BackendConfig {
   backendSrc: string;
 }
 
+/** Where the shell found the Python and the backend on this machine (see `backend_config` in the shell). */
+export async function backendConfig(): Promise<BackendConfig> {
+  const found = (await invoke("backend_config")) as { python: string; backend_src: string };
+  return { python: found.python, backendSrc: found.backend_src };
+}
+
 export async function startBackend(config: BackendConfig): Promise<void> {
   await invoke("backend_start", {
     config: { python: config.python, backend_src: config.backendSrc },

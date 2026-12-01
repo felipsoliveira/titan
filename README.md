@@ -13,6 +13,36 @@ The GUI is the product, but the backend is the part that has to be right. It is
 built and tested first, headless, so that every rule it enforces can be proven
 against real MD toolkit output rather than asserted in a mockup.
 
+## Install (Linux)
+
+```bash
+git clone git@github.com:felipsoliveira/titan.git
+cd titan
+./install.sh --check     # says what is missing on this machine; changes nothing
+./install.sh             # Python environment + the app + an entry in the applications menu
+```
+
+What it needs from you first (the script tells you which are missing, and the command for each):
+
+| | |
+| --- | --- |
+| conda | [Miniforge](https://github.com/conda-forge/miniforge) is the easy way |
+| Node.js 18+ and npm | |
+| Rust 1.77+ (`cargo`) | `rustup`, from <https://rustup.rs> |
+| Window libraries | `sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libssl-dev libxdo-dev` |
+
+The first build compiles the Rust shell and takes several minutes; later ones are quick. `./install.sh` makes a conda
+environment called `titan` from `environment.yml`, builds the app, and installs a launcher. To update: `git pull && ./install.sh`.
+To remove the menu entry: `tools/install_launcher.sh --uninstall`.
+
+The MD toolkit (tleap, antechamber, cpptraj) is not installed by this: TITAN finds one on the machine and says what it
+can and cannot do without it. The viewer, the inspector, the trajectory analysis and the copilot do not need it.
+
+Where the app looks for its Python and its backend, in order: `TITAN_PYTHON` / `TITAN_BACKEND_SRC`, then the checkout it was built
+from and a conda environment named `titan`. Your data is kept in `~/.titan`.
+
+Only Linux is built and tested. macOS and Windows are not supported yet.
+
 ## Status
 
 Working end to end today: **PDB → verified `prmtop` / `inpcrd`.**
@@ -79,7 +109,7 @@ Working end to end today: **PDB → verified `prmtop` / `inpcrd`.**
 ## Quick start
 
 ```bash
-conda create -n titan -c conda-forge python=3.12 pydantic gemmi parmed numpy rdkit pytest pytest-asyncio
+conda env create -f environment.yml && conda activate titan   # or ./install.sh
 export PYTHONPATH=backend/src
 
 # What MD toolkit installations exist, and what can they actually do?
@@ -140,7 +170,7 @@ python -m pytest tests -q -m "not slow"   # skip the real tleap runs
 
 ```bash
 PYTHONPATH=backend/src \
-/home/girias/miniforge3/envs/titan/bin/python \
+conda run -n titan python \
 -m pytest -q
 ```
 
@@ -150,7 +180,7 @@ windowed browser and judges its JSON result.
 ```bash
 DISPLAY=:1 TITAN_RUN_LIVE_VIEWER=1 \
 PYTHONPATH=backend/src \
-/home/girias/miniforge3/envs/titan/bin/python \
+conda run -n titan python \
 -m pytest -m live_viewer -vv
 ```
 
@@ -159,7 +189,7 @@ PYTHONPATH=backend/src \
 ```bash
 DISPLAY=:1 TITAN_RUN_LIVE_VIEWER=1 \
 PYTHONPATH=backend/src \
-/home/girias/miniforge3/envs/titan/bin/python \
+conda run -n titan python \
 -m pytest -q
 ```
 

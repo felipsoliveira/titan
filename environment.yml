@@ -1,0 +1,27 @@
+# The Python side of TITAN: everything the backend imports, plus what the tests and the launcher's icon generator use.
+#
+#   conda env create -f environment.yml          (install.sh does this for you)
+#   conda env update -n titan -f environment.yml --prune
+#
+# The MD toolkit itself (tleap, antechamber, cpptraj, ...) is NOT here. TITAN finds an installation on the
+# machine and says what it can and cannot do without one; the viewer, the inspector and the copilot work without it.
+name: titan
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pydantic>=2.9
+  - gemmi>=0.6
+  - parmed>=4.3
+  - numpy
+  - scipy
+  - rdkit>=2024.3
+  - pillow
+  - pytest>=8
+  - pytest-asyncio>=0.24
+  - pip
+  - pip:
+      # Remembering the model key in the system keychain (optional; without them the key lasts for the session)
+      - keyring>=25
+      - SecretStorage>=3.3
+      - cryptography

@@ -56,8 +56,17 @@ fi
 # --- the icon set ---------------------------------------------------------
 # Regenerated from the brand logo every time, so the launcher can never show a
 # stale mark that no longer matches the application.
-PYTHON="/home/girias/miniforge3/envs/titan/bin/python"
-[ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
+# TITAN_PYTHON is what install.sh passes (the environment it just made). Without it: a conda environment called titan in
+# the usual places, then whatever python3 is on PATH, which is enough for the icon generator (Pillow) but not for the app.
+PYTHON="${TITAN_PYTHON:-}"
+if [ -z "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  PYTHON=""
+  for root in miniforge3 mambaforge miniconda3 anaconda3 micromamba; do
+    [ -x "$HOME/$root/envs/titan/bin/python" ] && { PYTHON="$HOME/$root/envs/titan/bin/python"; break; }
+  done
+fi
+[ -n "$PYTHON" ] || PYTHON="$(command -v python3)"
+BACKEND_SRC="$ROOT/backend/src"
 "$PYTHON" "$ROOT/tools/make_icon.py" >/dev/null || fail "the icon set could not be generated"
 
 # --- the binary -----------------------------------------------------------
@@ -94,6 +103,8 @@ exec env -i \\
   XDG_RUNTIME_DIR="/run/user/\$(id -u)" \\
   XDG_SESSION_TYPE="\${XDG_SESSION_TYPE:-x11}" \\
   DBUS_SESSION_BUS_ADDRESS="\${DBUS_SESSION_BUS_ADDRESS:-}" \\
+  TITAN_PYTHON="$PYTHON" \\
+  TITAN_BACKEND_SRC="$BACKEND_SRC" \\
   WEBKIT_DISABLE_DMABUF_RENDERER=1 \\
   WEBKIT_DISABLE_COMPOSITING_MODE=1 \\
   "$BINARY" "\$@"
