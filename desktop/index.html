@@ -3,10 +3,57 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
     <title>TITAN</title>
+    <!--
+      The splash lives here, not in React: this file is painted as soon as it is parsed, before the 300 KB bundle has been
+      fetched and run. It used to be a React component, and the window showed a blank page (black, then white) for
+      ~0.6 s first. `Splash.tsx` only takes this element over and removes it when the backend is ready.
+
+      Cost rules (measured on the CPU-composited WebKitGTK the shipped app runs in): nothing here may be blurred,
+      scaled as a whole screen, or animate a large area. The glow is a static gradient; only two small things move.
+    -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #f8fafc; }
+      #boot-splash {
+        position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center;
+        background: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, #f8fafc 55%, #e9f0fb 100%);
+        font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: #162033;
+      }
+      #boot-splash .glow {
+        position: absolute; width: 640px; height: 640px; border-radius: 50%;
+        background: radial-gradient(closest-side, rgba(205,220,255,.75), rgba(255,233,189,.38) 45%, rgba(217,242,234,0) 100%);
+      }
+      #boot-splash .core { position: relative; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+      #boot-splash img { width: 92px; height: 92px; object-fit: contain; }
+      #boot-splash h1 { margin: 14px 0 0; font-size: 34px; letter-spacing: .32em; font-weight: 700; padding-left: .32em; }
+      #boot-splash .tag { margin: 0; color: #5b6b82; letter-spacing: .14em; text-transform: uppercase; font-size: 11px; }
+      #boot-splash .bar { width: 180px; height: 3px; border-radius: 3px; background: #dfe6f0; overflow: hidden; margin-top: 26px; }
+      #boot-splash .bar span { display: block; height: 100%; width: 40%; border-radius: 3px; background: #2f6fed;
+                               animation: boot-slide 1.4s ease-in-out infinite; }
+      #boot-splash .status { margin: 8px 0 0; color: #8a97ab; font-size: 11.5px; }
+      #boot-splash .core > * { animation: boot-rise .5s cubic-bezier(.2,.7,.2,1) both; }
+      #boot-splash .core > :nth-child(2) { animation-delay: .06s; }
+      #boot-splash .core > :nth-child(3) { animation-delay: .12s; }
+      #boot-splash .core > :nth-child(4) { animation-delay: .2s; }
+      #boot-splash .core > :nth-child(5) { animation-delay: .26s; }
+      @keyframes boot-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+      @keyframes boot-slide { 0% { transform: translateX(-120%); } 100% { transform: translateX(380%); } }
+      @media (prefers-reduced-motion: reduce) { #boot-splash * { animation: none !important; } }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="boot-splash" role="status" aria-live="polite" aria-label="Starting TITAN" data-testid="splash">
+      <div class="glow" aria-hidden="true"></div>
+      <div class="core">
+        <img src="/titan-mark.png" alt="" aria-hidden="true" width="92" height="92" />
+        <h1>TITAN</h1>
+        <p class="tag">Molecular systems studio</p>
+        <div class="bar" aria-hidden="true"><span></span></div>
+        <p class="status" id="boot-status">Starting the scientific backend…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

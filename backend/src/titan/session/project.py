@@ -171,6 +171,21 @@ class Project(BaseModel):
         project.save()
         return project
 
+    def discard(self) -> None:
+        """Delete this project's folder. Only for a scratch project the user chose not to keep.
+
+        Two things must both hold: the manifest says it is temporary, **and** it lives directly under the scratch
+        folder. The first is a flag in a file; the second is where the folder actually is, so an edited manifest
+        can never turn \"discard\" into a way to delete a folder the user cares about.
+        """
+        if not self.temporary:
+            raise ValueError("only a temporary project can be discarded; this one has been saved")
+        base = scratch_dir().resolve()
+        root = Path(self.root).resolve()
+        if root.parent != base:
+            raise ValueError(f"{root} is not in the scratch folder {base}; refusing to delete it")
+        shutil.rmtree(root)
+
     def save_as(self, destination: Path | str) -> None:
         """Move this project to `destination` and make it permanent.
 

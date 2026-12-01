@@ -42,12 +42,33 @@ solvent at its level of detail, when the open scene is not the one the
 trajectory was exported from, and when topology and trajectory disagree on atom
 count.
 
+## Since then
+
+- Appearance undo: the viewport keeps 30 snapshots of hidden atoms, representation and colours; `undo` / `undo view` /
+  `undo_last` reach it from the command line and from Knot. Camera, section planes and fog are views, not edits, and are
+  not in it.
+- `command_script` runs several command-line statements as one tool call (all parsed first, stopped at the first failure);
+  a line may also hold several statements separated by `;`.
+- `clip` (front and back section planes) and `fog` as commands.
+- `trajectory_metric`: RMSD, RMSF, radius of gyration and a group distance over the loaded trajectory, with the fit and
+  the measured atoms stated in the result. The interface gets the whole series and draws it under the viewport; the model
+  gets its first 200 values.
+
+- Key persistence: the connect form has a "remember" box, off by default. Only a key the user typed is saved, and only in
+  the system keychain (`copilot/keystore.py`, the optional `keychain` extra); `connection.json` holds the provider, model
+  and base URL and never the key. Disconnect forgets both. With no usable keychain the key lasts for the session and the
+  reply says so; there is no plaintext fallback.
+- Validated against the real ChatGPT Responses route with a signed-in account (token refresh, a tool call and its result
+  returned, and a whole Knot turn with `command_script` and `undo` against a protein). The OpenAI chat-completions and
+  Anthropic adapters have still only been run against local servers that mimic their wire format.
+
 ## Not done
 
 - Literature/RAG (Camada B of the master prompt). The copilot says it has none.
-- `expected_revision` conflict detection; a revision counter is returned.
-- Undo for viewport-side changes (colour/representation); only selection undoes.
-- Key persistence (OS keychain); the key is entered per session.
-- Trajectory analyses other than water coordination (RMSD, RMSF, H-bond series).
-- Validation against the real OpenAI/Anthropic APIs: the adapters are tested
-  against local HTTP servers that mimic the documented wire format.
+- `expected_revision` conflict detection; a revision counter is returned. It would also need the interface's own
+  selection changes to move the counter, which today only tool calls do.
+- H-bond series over a trajectory.
+- The OpenAI chat-completions and Anthropic adapters against the real APIs: they need an API key (an Anthropic
+  subscription login cannot be used by a third-party app), and have only been run against local servers that mimic the
+  documented wire format.
+- The cartoon is hollow where a section plane cuts it (no cap).

@@ -203,7 +203,8 @@ def test_analyses_select_first_when_they_are_given_a_target():
 
 
 def test_undo_and_help():
-    assert calls("undo") == [("selection_undo", {})]
+    assert calls("undo") == [("undo_last", {})]
+    assert calls("undo selection") == [("selection_undo", {})]
     assert calls("help") == []                                     # help is answered, it calls no tool
 
 

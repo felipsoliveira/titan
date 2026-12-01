@@ -58,7 +58,24 @@ VIEWER_COMMANDS = (
     "representation.clear",
     "color.element", "color.chain", "color.residue", "color.role", "color.bfactor", "color.plddt",
     "color.occupancy", "color.charge", "color.custom", "color.reset",
+    # the section plane (the wheel), depth fog, and taking back the last appearance change
+    "view.slab", "view.fog", "view.undo",
 )
+
+#: What changes how the structure *looks* (visibility, representation, colour) and so can be taken back with `undo`.
+#: The camera, the section plane and fog are views of the same picture, not edits of it, and are not in here.
+APPEARANCE_COMMANDS = frozenset((
+    "view.reset", "view.isolate", "view.hide", "view.show_only", "view.show_surroundings",
+    "representation.lines", "representation.sticks", "representation.ball_and_stick",
+    "representation.spheres", "representation.backbone", "representation.cartoon",
+    "representation.show_sticks", "representation.hide_sticks", "representation.label", "representation.clear",
+    "color.element", "color.chain", "color.residue", "color.role", "color.bfactor", "color.plddt",
+    "color.occupancy", "color.charge", "color.custom", "color.reset",
+))
+
+#: A script is a handful of lines, not a program.
+MAX_SCRIPT_LINES = 40
+MAX_SCRIPT_LINE_LENGTH = 200
 
 #: Analyses over the whole structure, optionally narrowed to the selection.
 WHOLE_STRUCTURE = (
@@ -93,6 +110,12 @@ class Tool:
         }
 
 
+#: Atom names of the backbone the fit uses and `atoms=backbone` measures: protein N CA C O, nucleic phosphate backbone.
+BACKBONE_ATOM_NAMES = frozenset(("N", "CA", "C", "O", "P", "O5'", "C5'", "C4'", "C3'", "O3'"))
+#: How many values of a series the model is shown. The interface always gets all of them.
+MODEL_SERIES_HEAD = 200
+
+
 @dataclass
 class TrajectorySource:
     """A trajectory the copilot may analyse: where it is, and how it maps."""
@@ -116,6 +139,25 @@ class Context:
     _profile: dict[str, Any] = field(default_factory=dict)
     #: Everything the interface must apply, in order, collected during one tool call.
     ui: dict[str, Any] = field(default_factory=dict)
+    #: What kind of undoable change came when ("selection" | "appearance"), oldest first. The selection's own history
+    #: is `_undo`; the appearance history lives in the viewport, which is the only place that can restore it. This
+    #: only says which of the two a bare `undo` should take back.
+    _timeline: list[str] = field(default_factory=list)
+
+    def note_change(self, kind: str) -> None:
+        self._timeline.append(kind)
+        del self._timeline[:-60]
+
+    def reset_history(self) -> None:
+        """A different protein: nothing recorded for the old one can be taken back."""
+        self._undo.clear()
+        self._timeline.clear()
+
+    def forget_last(self, kind: str) -> None:
+        for position in range(len(self._timeline) - 1, -1, -1):
+            if self._timeline[position] == kind:
+                del self._timeline[position]
+                return
 
     # ---------------------------------------------------------------- scene
 
@@ -376,6 +418,7 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
     def _remember_selection() -> None:
         ctx._undo.append(ctx.service.selection.model_copy(deep=True))
         del ctx._undo[:-30]
+        ctx.note_change("selection")
 
     def _selection_ui() -> dict:
         ctx.ui["selection"] = ctx.service.selection.model_dump(mode="json")
@@ -654,6 +697,7 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
         if not ctx._undo:
             return failed("NOTHING_TO_UNDO", "no earlier selection made through the copilot")
         previous = ctx._undo.pop()
+        ctx.forget_last("selection")
         ctx.service.set_selection(previous)
         revision = ctx.bump()
         _selection_ui()
@@ -985,6 +1029,214 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
         side_effects="records an observation in memory", heavy=True,
     ))
 
+    # ------------------------------------------------------ trajectory metrics
+
+    def trajectory_metric(args: dict) -> dict:
+        """RMSD, RMSF, radius of gyration or a group distance over the loaded trajectory, for an atom spec."""
+        from titan.trajectory import analysis as traj
+        from titan.trajectory.reader import TrajectoryReader
+
+        metric = args["metric"]
+        service = ctx.service
+        trajectory = ctx.get_trajectory()
+        if trajectory is None:
+            return failed("NO_TRAJECTORY", "no trajectory is loaded in the project", status="unsupported")
+        manifest = trajectory.manifest
+        mapping = manifest.get("scene_to_topology") or []
+        if len(mapping) != service.payload.atom_count:
+            return failed(
+                "SCENE_MISMATCH",
+                "the open structure is not the scene this trajectory was exported from "
+                f"({len(mapping)} vs {service.payload.atom_count} atoms), so a selection cannot be mapped onto its topology",
+                status="unsupported",
+            )
+        source, topology = manifest.get("source"), manifest.get("topology")
+        if not source or not topology:
+            return failed("TRAJECTORY_INCOMPLETE", "the manifest does not name its source trajectory and topology",
+                          status="unsupported")
+
+        def scene_atoms(spec: str) -> tuple[list[int] | None, dict | None]:
+            """A spec as topology atom indices (scene atoms that exist in the topology), or a failure."""
+            try:
+                resolved = resolve_spec(spec, service)
+            except SpecError as exc:
+                return None, failed("BAD_SPEC", str(exc))
+            if not resolved.atoms:
+                return None, failed("EMPTY_TARGET", f"{spec!r} matched no atoms")
+            mapped = sorted({mapping[a] for a in resolved.atoms if 0 <= mapping[a]})
+            if not mapped:
+                return None, failed("NOT_IN_TOPOLOGY", f"{spec!r} matched atoms that the trajectory does not contain")
+            return mapped, None
+
+        # Which atoms: the spec says which residues; `atoms` says which of their atoms.
+        default_spec = "sel" if service.selection.atom_indices else "protein"
+        spec = args.get("spec") or default_spec
+        if metric == "distance" and not args.get("spec_b"):
+            return failed("MISSING_GROUP", "a distance needs two groups: spec and spec_b")
+        if metric == "distance" and not args.get("spec"):
+            return failed("MISSING_GROUP", "a distance needs two groups: spec and spec_b")
+        group, problem = scene_atoms(spec)
+        if problem:
+            return problem
+        second = None
+        if metric == "distance":
+            second, problem = scene_atoms(args["spec_b"])
+            if problem:
+                return problem
+
+        import parmed
+
+        try:
+            structure = parmed.load_file(str(topology))
+        except Exception as exc:  # noqa: BLE001
+            return failed("TOPOLOGY_UNREADABLE", f"could not read {topology}: {exc}")
+        n_top = len(structure.atoms)
+        try:
+            reader = TrajectoryReader(source)
+        except Exception as exc:  # noqa: BLE001
+            return failed("TRAJECTORY_UNREADABLE", f"could not open {source}: {exc}")
+        try:
+            if reader.metadata.atom_count != n_top:
+                return failed(
+                    "TOPOLOGY_MISMATCH",
+                    f"trajectory has {reader.metadata.atom_count} atoms, topology {n_top}; values would be attributed "
+                    "to the wrong atoms", status="unsupported")
+            top_atoms = structure.atoms
+            polymer = set()
+            try:
+                polymer = {mapping[a] for a in resolve_spec("protein | nucleic", service).atoms if 0 <= mapping[a]}
+            except SpecError:
+                pass
+
+            def heavy(indices):
+                return [i for i in indices if top_atoms[i].atomic_number != 1]
+
+            def backbone(indices):
+                return [i for i in indices if i in polymer and top_atoms[i].name.strip() in BACKBONE_ATOM_NAMES]
+
+            def alpha(indices):
+                return [i for i in indices if i in polymer and top_atoms[i].name.strip() in ("CA", "C4'")]
+
+            pick = {"all": lambda ix: list(ix), "heavy": heavy, "backbone": backbone, "ca": alpha}
+            default_atoms = "ca" if metric == "rmsf" else "heavy"
+            kind = args.get("atoms", default_atoms)
+            measured = pick[kind](group)
+            if not measured:
+                return failed("NO_ATOMS", f"{spec!r} has no {kind} atoms to measure")
+            if second is not None:
+                second = heavy(second) or second
+
+            fit_atoms: list[int] = []
+            fit_text = ""
+            if metric in ("rmsd", "rmsf") and args.get("fit", True):
+                fit_source = args.get("fit_spec") or spec
+                fit_group, problem = scene_atoms(fit_source)
+                if problem:
+                    return problem
+                fit_atoms = backbone(fit_group)
+                if len(fit_atoms) < 3:
+                    return failed(
+                        "FIT_UNDEFINED",
+                        f"{fit_source!r} has {len(fit_atoms)} protein or nucleic backbone atoms; a rigid fit needs at "
+                        "least 3. Name a fit group that has them (fit_spec, for example the protein or a core domain) "
+                        "or ask for no fit", )
+                fit_text = f"fitted on the backbone (N, CA, C, O) of {fit_source}"
+
+            total = reader.metadata.frame_count
+            start = int(args.get("start_frame", 0))
+            stop = min(int(args.get("end_frame", total - 1)) + 1, total)
+            if start >= stop:
+                return failed("NO_FRAMES", f"frames {start}-{stop - 1} are outside the {total} the trajectory holds")
+            stride = int(args.get("stride") or max(1, math.ceil((stop - start) / 500)))
+            frames = [(f.index, f.coordinates, f.box) for f in reader.frames(start=start, stop=stop, stride=stride)]
+        finally:
+            reader.close()
+
+        try:
+            if metric == "rmsd":
+                series = traj.rmsd_series(frames, fit_atoms=fit_atoms, measure_atoms=measured, fit=bool(fit_atoms))
+            elif metric == "rmsf":
+                series = traj.rmsf(frames, atoms=measured, fit_atoms=fit_atoms or measured)
+            elif metric == "rg":
+                series = traj.radius_of_gyration(frames, atoms=measured,
+                                                 masses=[top_atoms[i].mass for i in sorted(set(measured))])
+            else:
+                series = traj.distance_series(frames, group_a=measured, group_b=second)
+        except ValueError as exc:
+            return failed("METRIC_REFUSED", str(exc))
+
+        times = manifest.get("times") or []
+        stamp = lambda i: times[i] if 0 <= i < len(times) else None  # noqa: E731
+        unit = series.unit
+        per_atom = metric == "rmsf"
+        sampled_frames = sorted({f[0] for f in frames})
+        label = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance"}[metric]
+        what = spec if metric != "distance" else f"{spec} to {args['spec_b']}"
+        labels = []
+        if per_atom:
+            for i in series.atoms:
+                a = top_atoms[i]
+                labels.append(f"{a.residue.name} {a.residue.number}{a.residue.chain or ''}:{a.name}")
+        ui_series = {
+            "metric": metric, "title": f"{label} of {what}", "unit": unit, "method": series.method,
+            "values": series.values, "mean": series.mean, "maximum": series.maximum,
+            "x_axis": "atom" if per_atom else "frame",
+            "frames": [] if per_atom else series.frames,
+            "times": [] if per_atom else [stamp(i) or "" for i in series.frames],
+            "labels": labels, "fit": fit_text,
+        }
+        ctx.ui["series"] = ui_series
+        values = series.values
+        head = values[:MODEL_SERIES_HEAD]
+        frames_n = len(sampled_frames)
+        extent = (f"over {frames_n} frames" if not per_atom else f"over {frames_n} frames, per atom")
+        try:
+            ctx.register_protein()
+            ctx.memory.add(
+                ctx.protein_key(), "observation",
+                f"{label} of {what} {extent}: mean {series.mean:.2f} {unit}, max {series.maximum:.2f} {unit}"
+                + (f"; {fit_text}" if fit_text else "; no fitting"),
+                tags=["trajectory", metric], source="trajectory_metric", data={"metric": metric})
+        except Exception:  # noqa: BLE001
+            pass
+        return ok(
+            metric=metric, unit=unit, values=head, values_truncated=len(values) > len(head),
+            frames_sampled=frames_n, stride=stride,
+            frame_range=[sampled_frames[0], sampled_frames[-1]],
+            time_range=[stamp(sampled_frames[0]), stamp(sampled_frames[-1])],
+            mean=series.mean, std=getattr(series, "std", 0.0), maximum=series.maximum,
+            minimum=getattr(series, "minimum", min(values)),
+            measured_atoms=len(set(measured)), fit_atoms=len(set(fit_atoms)),
+            x_axis="atom" if per_atom else "frame", labels=labels[:MODEL_SERIES_HEAD],
+            fit=fit_text or "none", method=series.method, limitations=series.limitations,
+            provenance="calculated from the trajectory frames by TITAN",
+        )
+
+    register(Tool(
+        "trajectory_metric",
+        "Measure the loaded MD trajectory: metric='rmsd' (per frame, against the first sampled frame), 'rmsf' (per atom), "
+        "'rg' (radius of gyration, mass-weighted) or 'distance' (between the geometric centres of spec and spec_b). "
+        "`spec` is an atom spec (/B, :ASP, ligand, sel...); with none, the current selection, else the protein. "
+        "`atoms` narrows which atoms of the spec are measured: heavy (default; all but hydrogens), backbone (N CA C O), "
+        "ca (alpha carbons; the default for rmsf), all. For rmsd/rmsf the frames are first superposed on `fit_spec` "
+        "(default: the spec itself) using its backbone atoms; give `fit_spec` when the measured group is a ligand or a "
+        "loop, and fit=false for no superposition. The answer carries the definition used and its limits: quote them. "
+        "The full series is drawn in the interface; you receive the first values only.",
+        {"type": "object", "required": ["metric"], "additionalProperties": False, "properties": {
+            "metric": {"type": "string", "enum": ["rmsd", "rmsf", "rg", "distance"]},
+            "spec": {"type": "string", "minLength": 1, "maxLength": 200},
+            "spec_b": {"type": "string", "minLength": 1, "maxLength": 200,
+                       "description": "distance only: the second group"},
+            "fit_spec": {"type": "string", "minLength": 1, "maxLength": 200},
+            "fit": {"type": "boolean"},
+            "atoms": {"type": "string", "enum": ["heavy", "backbone", "ca", "all"]},
+            "start_frame": {"type": "integer", "minimum": 0},
+            "end_frame": {"type": "integer", "minimum": 0},
+            "stride": {"type": "integer", "minimum": 1},
+        }},
+        trajectory_metric, side_effects="records an observation in memory", heavy=True,
+    ))
+
     # --------------------------------------------------------- measurement
 
     def measurement_distance(args: dict) -> dict:
@@ -1078,8 +1330,19 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
             return failed("COMMAND_UNAVAILABLE", command.availability.reason or "not available now",
                           status="unsupported")
         parameters = dict(args.get("parameters") or {})
+        if command_id == "view.slab":
+            if "amount" not in parameters and "back" not in parameters:
+                return failed("MISSING_PARAMETER", "view.slab needs parameters.amount (the fraction of the depth to cut "
+                              "away from the front) and/or parameters.back (from behind), each 0 to 0.96")
+            if parameters.get("amount", 0) + parameters.get("back", 0) > 0.96 + 1e-9:
+                return failed("SECTION_TOO_DEEP", "front and back planes together can cut at most 0.96 of the depth, so "
+                              "some of the structure is always left")
+        if command_id == "view.fog" and "enabled" not in parameters:
+            return failed("MISSING_PARAMETER", "view.fog needs parameters.enabled (true or false)")
         ctx.ui.setdefault("viewer_actions", []).append(
             {"command_id": command_id, "parameters": parameters, "atoms": atoms})
+        if command_id in APPEARANCE_COMMANDS:
+            ctx.note_change("appearance")
         return ok(
             "dispatched", command=command_id, label=command.label, atoms=len(atoms),
             warnings=warnings or None,
@@ -1101,9 +1364,100 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
             "parameters": {"type": "object", "additionalProperties": False, "properties": {
                 "color": {"type": "string", "maxLength": 9},
                 "radius": {"type": "number", "minimum": 1, "maximum": 20},
+                "amount": {"type": "number", "minimum": 0, "maximum": 0.96, "description":
+                           "view.slab only: the fraction of the structure's depth to cut away from the front."},
+                "back": {"type": "number", "minimum": 0, "maximum": 0.96, "description":
+                         "view.slab only: the fraction to cut away from behind. With amount, this leaves a slice; "
+                         "amount + back is at most 0.96. A plane you leave out stays where it is; send both as 0 "
+                         "to remove the section."},
+                "enabled": {"type": "boolean", "description": "view.fog only."},
             }},
         }},
         viewer_apply, read_only=False, side_effects="changes how the scene is drawn",
+    ))
+
+    # ------------------------------------------------- undo, and scripts
+
+    def appearance_undo(_: dict) -> dict:
+        ctx.forget_last("appearance")
+        ctx.ui.setdefault("viewer_actions", []).append({"command_id": "view.undo", "parameters": {}, "atoms": []})
+        return ok(
+            "dispatched", command="view.undo", label="Undo appearance",
+            note="sent to the viewport, which restores what it kept; the backend cannot see whether anything was left "
+                 "to undo. Say that it was sent, not that it was verified.",
+        )
+
+    register(Tool(
+        "appearance_undo",
+        "Take back the last change of colour, representation or visibility (not the selection, not the camera).",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        appearance_undo, read_only=False, side_effects="changes how the scene is drawn",
+    ))
+
+    def undo_last(_: dict) -> dict:
+        """Whichever kind of change came last. With nothing recorded, the viewport may still remember a menu change."""
+        last = ctx._timeline[-1] if ctx._timeline else ("selection" if ctx._undo else "appearance")
+        result = (selection_undo if last == "selection" else appearance_undo)({})
+        result["undid"] = last
+        return result
+
+    register(Tool(
+        "undo_last",
+        "Take back the most recent change, whether it was the selection or how the scene is drawn.",
+        {"type": "object", "properties": {}, "additionalProperties": False},
+        undo_last, read_only=False, side_effects="changes the selection or how the scene is drawn",
+    ))
+
+    def command_script(args: dict) -> dict:
+        """Several command-line statements as ONE tool call: parsed first, run in order, stopped at the first failure."""
+        from titan.workspace.textcommands import CommandError, parse_command, run_text
+
+        lines = [line.strip() for line in args["lines"]]
+        for position, line in enumerate(lines, start=1):
+            if not line:
+                return failed("EMPTY_LINE", f"line {position} is empty")
+            if line.split()[0].lower() in ("command_script", "script"):
+                return failed("NESTED_SCRIPT", f"line {position}: a script cannot run another script")
+            try:
+                parse_command(line)
+            except CommandError as exc:
+                return failed("BAD_COMMAND", f"line {position} ({line!r}): {exc} — nothing was run")
+
+        steps: list[dict] = []
+        merged: dict[str, Any] = {}
+        status = "success"
+        for line in lines:
+            result = run_text(ctx, tools, line)
+            steps.append({"line": line, "ok": result["ok"], "lines": result["lines"]})
+            for entry in result["ui"]:
+                for key, value in entry.items():
+                    if key == "tool":
+                        continue
+                    if key == "viewer_actions":
+                        merged.setdefault("viewer_actions", []).extend(value)
+                    else:
+                        merged[key] = value
+            if not result["ok"]:
+                status = "partial"
+                break
+        ctx.ui = merged          # `execute` cleared it before this call; the nested runs each cleared it again
+        ran = sum(1 for step in steps if step["ok"])
+        if status == "partial":
+            return ok("partial", ran=ran, steps=steps,
+                      error={"code": "SCRIPT_STOPPED", "message": f"stopped at line {len(steps)} of {len(lines)}: "
+                                                                 + (steps[-1]["lines"][0] if steps[-1]["lines"] else "failed")})
+        return ok(ran=ran, steps=steps)
+
+    register(Tool(
+        "command_script",
+        "Run several command-line statements in ONE step, in order, stopping at the first that fails. Use it instead of "
+        "many separate tool calls for a sequence like: select /A:10-15, show sticks sel, color red sel, view sel. "
+        "Statements are those of the command line (select, show, hide, isolate, color, view, label, clip, fog, "
+        "contacts, hbonds, undo). Every statement is checked before any runs.",
+        {"type": "object", "required": ["lines"], "additionalProperties": False, "properties": {
+            "lines": {"type": "array", "minItems": 1, "maxItems": MAX_SCRIPT_LINES,
+                      "items": {"type": "string", "minLength": 1, "maxLength": MAX_SCRIPT_LINE_LENGTH}}}},
+        command_script, read_only=False, side_effects="runs the commands: selection and how the scene is drawn",
     ))
 
     # -------------------------------------------------------------- memory

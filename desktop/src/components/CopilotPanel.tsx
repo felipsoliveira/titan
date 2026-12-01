@@ -66,6 +66,9 @@ const TOOL_LABELS: Record<string, string> = {
   selection_use_named: "Recuperando seleção salva",
   analysis_run: "Rodando análise",
   analysis_water_coordination: "Contando águas",
+  trajectory_metric: "Medindo a trajetória",
+  command_script: "Rodando uma sequência de comandos",
+  undo_last: "Desfazendo a última alteração",
   measurement_distance: "Medindo distância",
   viewer_apply: "Alterando a visualização",
   memory_remember: "Guardando na memória",
@@ -225,6 +228,8 @@ export function CopilotPanel({
   const [status, setStatus] = useState<CopilotStatus | null>(null);
   const [view, setView] = useState<"chat" | "setup" | "memory">("chat");
   const [config, setConfig] = useState<CopilotConfig>({ ...PRESETS[0].config, api_key: "" });
+  // Off until the user turns it on: a key goes into the system keychain only when they ask for that.
+  const [remember, setRemember] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -332,13 +337,14 @@ export function CopilotPanel({
   const connect = useCallback(async () => {
     setSetupError("");
     try {
-      const next = await copilot.configure(config);
+      const next = await copilot.configure({ ...config, remember });
       setStatus(next);
+      if (next.remember_note) setSetupError(next.remember_note);
       setConfig((c) => ({ ...c, api_key: "" })); // the key does not stay in the interface
       setMessages([]);
       setView("chat");
     } catch (e) { setSetupError(String(e)); }
-  }, [config]);
+  }, [config, remember]);
 
   const signIn = useCallback(async () => {
     setSetupError("");
@@ -582,6 +588,14 @@ export function CopilotPanel({
             <label className="cp-field">Chave
               <input type="password" autoComplete="off" value={config.api_key}
                      onChange={(e) => setConfig({ ...config, api_key: e.target.value })} />
+            </label>
+            <label className="cp-check" title={status?.keychain === false
+              ? "Não há chaveiro do sistema neste computador (GNOME Keyring, KWallet). A chave vale só nesta sessão."
+              : "Guarda a chave no chaveiro do sistema operacional, não em arquivo. Desconectar apaga."}>
+              <input type="checkbox" data-testid="knot-remember" checked={remember && status?.keychain !== false}
+                     disabled={status?.keychain === false}
+                     onChange={(e) => setRemember(e.target.checked)} />
+              Lembrar a chave neste computador (chaveiro do sistema)
             </label>
             <button className="cp-primary" onClick={connect} disabled={!config.model}>Conectar</button>
           </details>

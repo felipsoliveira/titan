@@ -149,6 +149,9 @@ class Sidecar:
         # The copilot is built on first use: it opens its memory database, which a
         # session that never talks to it should not touch.
         self._copilot = None
+        #: The provider whose key sits in the keychain at the user's request, or None.
+        self._remembered: str | None = None
+        self._restore_tried = False
         self._copilot_lock: asyncio.Lock | None = None
         #: Set by `copilot.cancel`; the running turn looks at it between steps.
         self._copilot_cancel = threading.Event()
@@ -274,6 +277,25 @@ class Sidecar:
         self.project.save_as(Path(params["root"]))
         self.event("project.updated", project=self.project.view().model_dump(mode="json"))
         return {"project": self.project.view().model_dump(mode="json")}
+
+    def do_project_close(self, params: dict) -> dict:
+        """Back to the start screen: nothing open, as at launch. `discard` also deletes a scratch project.
+
+        Refused while a run is in progress (the run would be orphaned), and `discard` refuses a project that has
+        been saved. A refusal leaves the project open and untouched.
+        """
+        project = self.project
+        discard = bool(params.get("discard"))
+        if project is not None:
+            if any(run.state == "running" for run in project.runs):
+                raise RuntimeError("A run is in progress; cancel it or wait for it to finish before closing the project.")
+            if discard:
+                project.discard()          # raises for a saved project, before anything is torn down
+        self.project = None
+        self._workspace_service = None
+        self._trajectory = None
+        self.event("project.closed", discarded=bool(discard and project is not None))
+        return {"closed": True, "discarded": bool(discard and project is not None)}
 
     def do_project_open(self, params: dict) -> dict:
         self.project = Project.open(Path(params["root"]))
@@ -1567,8 +1589,42 @@ class Sidecar:
         copilot = self._copilot_instance()
         return run_text(copilot.ctx, copilot.tools, text)
 
+    def _copilot_status(self, **extra) -> dict:
+        """The copilot's status, plus whether its key is remembered and whether a keychain exists. Never the key."""
+        from titan.copilot import keystore
+
+        self._restore_remembered_connection()
+        status = self._copilot_instance().status()
+        status["remembered"] = self._remembered is not None and status["configured"]
+        status["keychain"] = keystore.available()
+        status.update(extra)
+        return status
+
+    def _restore_remembered_connection(self) -> None:
+        """Once per run: reconnect to the model the user asked to be remembered, if the keychain still has its key."""
+        if self._restore_tried:
+            return
+        self._restore_tried = True
+        from titan.copilot import keystore, make_provider
+
+        copilot = self._copilot_instance()
+        if copilot.provider is not None:
+            return
+        connection = keystore.read_connection()
+        if connection is None:
+            return
+        key = keystore.load(connection["provider"])
+        if not key:
+            return                              # the key was removed from the keychain: not connected, not an error
+        try:
+            copilot.provider = make_provider(connection["provider"], model=connection["model"], api_key=key,
+                                             base_url=connection["base_url"])
+        except Exception:  # noqa: BLE001 - an unusable saved connection must not stop the app starting
+            return
+        self._remembered = connection["provider"]
+
     def do_copilot_status(self, params: dict) -> dict:
-        return self._copilot_instance().status()
+        return self._copilot_status()
 
     def do_copilot_configure(self, params: dict) -> dict:
         """Choose the model. The key is held in memory and goes nowhere else."""
@@ -1576,18 +1632,37 @@ class Sidecar:
 
         from titan.copilot import make_provider
 
-        unknown = set(params) - {"provider", "model", "api_key", "base_url"}
+        from titan.copilot import keystore
+
+        unknown = set(params) - {"provider", "model", "api_key", "base_url", "remember"}
         if unknown:
             raise ValueError(f"unsupported copilot.configure parameters: {', '.join(sorted(unknown))}")
-        key = str(params.get("api_key") or os.environ.get("TITAN_LLM_API_KEY", ""))
-        provider = make_provider(
-            str(params.get("provider", "openai")), model=str(params.get("model", "")),
-            api_key=key, base_url=str(params.get("base_url", "")),
-        )
+        typed = str(params.get("api_key") or "")
+        key = typed or os.environ.get("TITAN_LLM_API_KEY", "")
+        name, base_url = str(params.get("provider", "openai")), str(params.get("base_url", ""))
+        provider = make_provider(name, model=str(params.get("model", "")), api_key=key, base_url=base_url)
         copilot = self._copilot_instance()
+        self._restore_tried = True              # an explicit choice beats whatever was remembered
         copilot.provider = provider
         copilot.reset()
-        return copilot.status()
+
+        # Remembering is a request, and only a key the user typed can be remembered: one that came from the
+        # environment stays where it came from.
+        note = ""
+        previous = self._remembered
+        remembered = None
+        if params.get("remember") and typed:
+            if keystore.save(name, typed):
+                keystore.write_connection(name, str(params.get("model", "")), base_url)
+                remembered = name
+            else:
+                note = ("No keychain is available on this computer, so the key is kept for this session only. "
+                        "Install or unlock the system keychain (GNOME Keyring, KWallet) to have it remembered.")
+        if remembered is None and previous is not None:
+            keystore.forget(previous)
+            keystore.clear_connection()
+        self._remembered = remembered
+        return self._copilot_status(**({"remember_note": note} if note else {}))
 
     def _chatgpt(self):
         if self._chatgpt_account is None:
@@ -1759,11 +1834,18 @@ class Sidecar:
         return {"cancelling": True}
 
     def do_copilot_disconnect(self, params: dict) -> dict:
-        """Forget the model and the conversation. Keys were only ever in memory."""
+        """Forget the model and the conversation, and the key too if it was remembered."""
+        from titan.copilot import keystore
+
         copilot = self._copilot_instance()
         copilot.provider = None
         copilot.reset()
-        return copilot.status()
+        self._restore_tried = True              # the user just disconnected: do not reconnect on the next status
+        if self._remembered is not None:
+            keystore.forget(self._remembered)
+        keystore.clear_connection()
+        self._remembered = None
+        return self._copilot_status()
 
     def do_artifact_bytes(self, params: dict) -> dict:
         """A binary artifact, base64 encoded, with a ceiling and a checksum.

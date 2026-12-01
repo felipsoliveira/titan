@@ -42,11 +42,29 @@ export interface ViewerAction {
   atoms: number[];
 }
 
+/** One trajectory measurement, complete, for the chart. The model only ever sees its first values. */
+export interface SeriesResult {
+  metric: "rmsd" | "rmsf" | "rg" | "distance";
+  title: string;
+  unit: string;
+  method: string;
+  /** What the frames were fitted on, or "" when they were not fitted. */
+  fit: string;
+  values: number[];
+  mean: number;
+  maximum: number;
+  x_axis: "frame" | "atom";
+  frames: number[];
+  times: string[];
+  labels: string[];
+}
+
 /** One tool's effect on the interface, in the order the tools ran. */
 export interface CopilotEffect {
   tool: string;
   selection?: Selection;
   analysis?: AnalysisResult;
+  series?: SeriesResult;
   viewer_actions?: ViewerAction[];
   /** A tool saved or changed a named selection; the list must be re-read. */
   named_changed?: boolean;
@@ -69,6 +87,12 @@ export interface CopilotStatus {
   model: string | null;
   tools: string[];
   messages: number;
+  /** The key is in the system keychain at the user's request (never the key itself). */
+  remembered?: boolean;
+  /** A system keychain exists on this computer, so "remember" can work. */
+  keychain?: boolean;
+  /** Present when remembering was asked for and could not be done. */
+  remember_note?: string;
 }
 
 export interface MemoryEntry {
@@ -85,6 +109,8 @@ export interface CopilotConfig {
   model: string;
   base_url: string;
   api_key: string;
+  /** Keep the key in the system keychain. Off unless the user asks for it. */
+  remember?: boolean;
 }
 
 export interface LoginState {

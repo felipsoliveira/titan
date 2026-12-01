@@ -380,6 +380,7 @@ export type EventType =
   | "hello"
   | "project.opened"
   | "project.updated"
+  | "project.closed"
   | "copilot.progress"
   | "run.started"
   | "run.progress"

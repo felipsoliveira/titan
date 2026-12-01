@@ -1,64 +1,48 @@
 /**
  * The opening screen: the mark, the name, and an honest "starting".
  *
- * It lives outside `App` and listens for one event, `titan:backend`, so it can
- * outlast the boot branch and fade *over* the first real screen instead of
- * cutting to it. It reports nothing it does not know: the bar is indeterminate
- * because the backend does not say how far along it is, and it is never held
- * open past the backend being ready by more than the minimum that lets the
- * mark be seen (`MIN_VISIBLE_MS`). If the backend fails it gets out of the way
- * so the error is readable.
+ * The splash itself is in `index.html` (`#boot-splash`), so it is on screen the moment the page is parsed rather than after
+ * this bundle has loaded. It used to be drawn here, and the window showed a blank page (black, then white) for ~0.6 s first.
+ * This component draws nothing: it listens for `titan:backend` and removes the element when the backend is ready, never
+ * sooner than `MIN_VISIBLE_MS` after it first appeared (so it is not a flash), and at once if the backend fails so the
+ * error is readable. No fade: a full-screen opacity transition cost ~60% of a core on the CPU-composited WebKitGTK, and the
+ * screen underneath is already drawn.
  *
- * `prefers-reduced-motion` removes the animations (see styles.css); the
- * timers still run, so it still goes away.
+ * A signal sent before this component mounted is remembered (`last`), so a fast backend cannot leave the splash up forever.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 
-const MIN_VISIBLE_MS = 1200;
-const FADE_MS = 650;
+const MIN_VISIBLE_MS = 500;
 
 export type BackendSignal = "ready" | "failed";
 
+let last: BackendSignal | null = null;
+
 export function announceBackend(signal: BackendSignal) {
+  last = signal;
   window.dispatchEvent(new CustomEvent("titan:backend", { detail: signal }));
 }
 
 export function Splash() {
-  const [phase, setPhase] = useState<"showing" | "leaving" | "gone">("showing");
-  const shownAt = useRef(performance.now());
-  const timers = useRef<number[]>([]);
-
   useEffect(() => {
-    const leave = () => {
-      setPhase("leaving");
-      timers.current.push(window.setTimeout(() => setPhase("gone"), FADE_MS));
+    const shownAt = performance.now();
+    let timer = 0;
+    const remove = () => document.getElementById("boot-splash")?.remove();
+    const handle = (signal: BackendSignal) => {
+      if (signal === "failed") { remove(); return; }
+      const status = document.getElementById("boot-status");
+      if (status) status.textContent = "Ready";
+      timer = window.setTimeout(remove, Math.max(0, MIN_VISIBLE_MS - (performance.now() - shownAt)));
     };
-    const onSignal = (event: Event) => {
-      const signal = (event as CustomEvent<BackendSignal>).detail;
-      if (signal === "failed") { setPhase("gone"); return; }
-      const wait = Math.max(0, MIN_VISIBLE_MS - (performance.now() - shownAt.current));
-      timers.current.push(window.setTimeout(leave, wait));
-    };
+    const onSignal = (event: Event) => handle((event as CustomEvent<BackendSignal>).detail);
     window.addEventListener("titan:backend", onSignal);
+    if (last) handle(last);
     return () => {
       window.removeEventListener("titan:backend", onSignal);
-      timers.current.forEach((t) => window.clearTimeout(t));
+      window.clearTimeout(timer);
     };
   }, []);
 
-  if (phase === "gone") return null;
-  return (
-    <div className={`splash${phase === "leaving" ? " leaving" : ""}`} role="status"
-         aria-live="polite" aria-label="Starting TITAN" data-testid="splash">
-      <div className="splash-glow" aria-hidden="true" />
-      <div className="splash-core">
-        <img className="splash-mark" src="/titan-mark.png" alt="" aria-hidden="true" />
-        <h1 className="splash-name">TITAN</h1>
-        <p className="splash-tag">Molecular systems studio</p>
-        <div className="splash-bar" aria-hidden="true"><span /></div>
-        <p className="splash-status">Starting the scientific backend…</p>
-      </div>
-    </div>
-  );
+  return null;
 }

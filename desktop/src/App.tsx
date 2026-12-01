@@ -47,6 +47,7 @@ import { ComponentPanel } from "./components/ComponentPanel";
 import { StepPanel } from "./components/StepPanel";
 import { DiagnosticList } from "./components/DiagnosticList";
 import { Orbit } from "./components/Orbit";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { EmptyState } from "./components/EmptyState";
 import { FetchControl } from "./components/FetchControl";
 import { explainFetchError, parseFetchRequest } from "./lib/exploration";
@@ -54,6 +55,7 @@ import { ExplorationPanel } from "./components/ExplorationPanel";
 import { ConfidenceLegend } from "./components/ConfidenceLegend";
 import { UnitSwitch } from "./components/UnitSwitch";
 import { CommandLine, type CommandResult } from "./components/CommandLine";
+import { SeriesChart } from "./components/SeriesChart";
 import { LogDrawer } from "./components/LogDrawer";
 import { CopilotPanel } from "./components/CopilotPanel";
 import { announceBackend } from "./components/Splash";
@@ -496,6 +498,13 @@ type Connection = "starting" | "ready" | "failed";
 
 interface SceneDiagnostic { id: string; code: string; residue_ids: string[] }
 
+const INITIAL_TRACKING: TrackingState = {
+  camera: null, representation: null, temporal: null,
+  inputSpace: null, outputSpace: null, targetLabel: null, targetIndices: [],
+  alignment: null, rmsd: null, checkpoint: null, framesReplayed: null,
+  environment: null, radius: null, measurement: null,
+};
+
 export default function App() {
   const [connection, setConnection] = useState<Connection>("starting");
   const [connectionError, setConnectionError] = useState("");
@@ -503,6 +512,9 @@ export default function App() {
   const [selectedStep, setSelectedStep] = useState<StepId>("inspect");
   const [logs, setLogs] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  /** The "Deseja salvar seu projeto?" question, shown when the brand is clicked on a temporary project. */
+  const [confirmHome, setConfirmHome] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [scene, setScene] = useState<Record<string, unknown> | null>(null);
   const [activeFinding, setActiveFinding] = useState<string | null>(null);
   const [selection, setSelection] =
@@ -525,12 +537,7 @@ export default function App() {
   const [playback, setPlayback] = useState({ frame: 0, playing: false, speed: 1 });
   const [neighbours, setNeighbours] =
     useState<{ index: number; label: string; distance: number }[]>([]);
-  const [tracking, setTracking] = useState<TrackingState>({
-    camera: null, representation: null, temporal: null,
-    inputSpace: null, outputSpace: null, targetLabel: null, targetIndices: [],
-    alignment: null, rmsd: null, checkpoint: null, framesReplayed: null,
-    environment: null, radius: null, measurement: null,
-  });
+  const [tracking, setTracking] = useState<TrackingState>(INITIAL_TRACKING);
   const unlisten = useRef<(() => void)[]>([]);
   const orbit = useRef(new OrbitClient()).current;
 
@@ -598,16 +605,15 @@ export default function App() {
     selectionAtomsRef.current = new Set(ws.ui.selection?.atom_indices ?? []);
   }, [ws.ui.selection]);
 
-  // Both rails are the user's to size. The bounds are the honest limits of the
-  // content: below ~132 px the pipeline's step labels clip, and above ~720 px
-  // the inspector is wider than anything in it.
-  const pipelineRail = useResizableRail("titan.rail.pipeline", {
-    initial: 178, min: 132, max: 360, edge: "left",
+  // Both rails are the user's to size. The defaults stay compact so the molecule gets
+  // the dominant area; a drag still lets a detailed inspector breathe when needed.
+  const pipelineRail = useResizableRail("titan.rail.pipeline.v2", {
+    initial: 150, min: 132, max: 300, edge: "left",
   });
-  const inspectorRail = useResizableRail("titan.rail.inspector", {
-    // 27% of the window, 300-380 px: a fixed 380 left a 1100 px window with a 540 px viewport. A width the user
-    // has dragged to is stored and wins over this.
-    initial: Math.min(380, Math.max(300, Math.round(window.innerWidth * 0.27))), min: 280, max: 720, edge: "right",
+  const inspectorRail = useResizableRail("titan.rail.inspector.v2", {
+    // ~320 px at the normal 1440 px window: enough for tab labels and facts,
+    // without taking a quarter of the molecule's horizontal field.
+    initial: Math.min(320, Math.max(260, Math.round(window.innerWidth * 0.23))), min: 260, max: 560, edge: "right",
   });
 
   // Refs, not state, because the smoke sequence runs inside one effect and a
@@ -1439,13 +1445,50 @@ export default function App() {
   };
 
   /** Give the scratch project a real name and place. Nothing is lost if this is cancelled. */
-  const saveProject = async () => {
+  const saveProject = async (): Promise<boolean> => {
     const path = await saveDialog({ title: "Save TITAN project", defaultPath: project?.name === "Untitled" ? undefined : project?.name });
-    if (!path) return;
+    if (!path) return false;
     try {
       const { project: view } = await backend.saveProjectAs(path);
       setProject(view); rememberRecent(view); setNotice("");
-    } catch (error) { setNotice(String(error)); }
+      return true;
+    } catch (error) { setNotice(String(error)); return false; }
+  };
+
+  /** Everything that belongs to the open project, back to how the application is at launch. */
+  const resetToStart = () => {
+    ws.reset();
+    setProject(null); setScene(null); setNotice("");
+    setSelection({ atom: null, residue: null }); setActiveFinding(null);
+    setComponents([]); setSelectedComponent(null);
+    setProtocols([]); setProtocol(null); setStageId(null); setPinnedStage(null);
+    setTrajectories([]); setManifest(null); setPlayback({ frame: 0, playing: false, speed: 1 }); setNeighbours([]);
+    setTracking(INITIAL_TRACKING);
+    setInspectorTab("about"); setScenePanelOpen(false); setSelectedStep("inspect");
+    setRunStartedAt(null); setInspectPhase(null);
+  };
+
+  /** Back to the start screen. `discard` also deletes a temporary project; the backend refuses while a run is going. */
+  const goHome = async (discard: boolean) => {
+    setClosing(true);
+    try {
+      await backend.closeProject(discard);
+      setConfirmHome(false);
+      resetToStart();
+    } catch (error) {
+      setConfirmHome(false);
+      setNotice(String(error));      // e.g. a run is in progress: the project stays open, as it was
+    } finally { setClosing(false); }
+  };
+
+  /** The brand in the top bar. A saved project just closes; a temporary one asks first. */
+  const requestHome = () => {
+    if (project?.temporary) setConfirmHome(true);
+    else void goHome(false);
+  };
+
+  const saveThenHome = async () => {
+    if (await saveProject()) await goHome(false);      // cancelled or failed: the question stays open
   };
 
   const fetchStructure = async (pdbId: string, assembly?: number | null) => {
@@ -1776,16 +1819,17 @@ export default function App() {
   return (
     <div className="app app-enter" key="workspace">
       <header className="topbar">
-        <div className="brand">
+        <button type="button" className="brand" onClick={requestHome} disabled={closing}
+                title="Voltar à tela inicial" aria-label={`${project.name} — voltar à tela inicial`} data-testid="brand-home">
           <img className="brand-mark" src="/titan-mark.png" alt="" aria-hidden="true" />
-          <div className="brand-text">
+          <span className="brand-text">
             <strong>{project.name}</strong>
             <span className="brand-sub">
               {structureName ?? "No structure selected"}
               {project.temporary && <em className="temp-tag" title="Stored in a scratch folder until you save it">temporary</em>}
             </span>
-          </div>
-        </div>
+          </span>
+        </button>
         <FetchControl onFetch={fetchStructure} disabled={ws.ui.phase === "opening"} />
         <div className="topbar-actions">
           <button onClick={openStructure}>
@@ -1795,6 +1839,19 @@ export default function App() {
           <button onClick={openProject}>Open project</button>
         </div>
       </header>
+
+      {confirmHome && (
+        <ConfirmDialog
+          title="Deseja salvar seu projeto?"
+          message="Este projeto é temporário. Se você não salvar, ele será descartado ao voltar para a tela inicial."
+          busy={closing}
+          onCancel={() => setConfirmHome(false)}
+          choices={[
+            { label: "Salvar…", primary: true, onChoose: () => void saveThenHome() },
+            { label: "Não salvar", danger: true, onChoose: () => void goHome(true) },
+          ]}
+        />
+      )}
 
       {notice && (
         <div className="notice" role="alert">
@@ -1900,7 +1957,7 @@ export default function App() {
                 disabled={!ws.ui.geometry}
                 onChange={requestSelectionLevel}
               />
-              <label className="focus-selection" title="Frame a single selection; Shift-click keeps the camera still. F and double-click always focus.">
+              <label className="focus-selection" title="Off by default: selecting only marks, the camera and the scene stay as they are. Turn on to frame a single selected residue. F and double-click on the sequence always focus.">
                 <input type="checkbox" data-testid="focus-on-selection" checked={ws.ui.focusOnSelection}
                   onChange={event => ws.setFocusOnSelection(event.target.checked)} />
                 Focus on selection
@@ -1918,7 +1975,7 @@ export default function App() {
           )}
           {ws.ui.geometry && <details className="explore-basics" data-testid="explore-basics">
             <summary>Navigation basics</summary>
-            <p>Drag to rotate · Shift-drag or middle-drag to pan · Scroll to zoom.</p>
+            <p>Drag to rotate · Shift-drag or middle-drag to pan · Right-drag to zoom · Wheel cuts the front away (like PyMOL), Alt-wheel the back · Ctrl-wheel or pinch to zoom.</p>
             <p>Click to select · Shift-click to toggle membership · Click background to clear.</p>
             <p>F or double-click to focus · Atom / Residue changes what a click selects.</p>
             <button type="button" onClick={ws.resetCamera}>Reset camera</button>
@@ -1955,7 +2012,11 @@ export default function App() {
               onClearSurface={ws.clearSurface}
               onSurface={(enabled, options) => ws.setSurface(enabled, options)}
               onTraceRadius={ws.setTraceRadius}
-              sceneCommands={(ws.ui.menu?.commands ?? []).filter((c) => c.scene)}
+              sceneCommands={(ws.ui.menu?.commands ?? []).filter(
+                // A button can only send the command's defaults, so a scene command that needs a value (clip, fog)
+                // lives on the command line and the wheel, not here.
+                (c) => c.scene && Object.keys(c.parameters).length === 0,
+              )}
               onRunCommand={(command) => void ws.run(command)}
               onResetCamera={ws.resetCamera}
               onClose={() => setScenePanelOpen(false)}
@@ -2287,6 +2348,13 @@ export default function App() {
         />
       )}
 
+      {ws.ui.series && (
+        <SeriesChart
+          series={ws.ui.series}
+          onClose={ws.clearSeries}
+          onSeek={manifest ? (frame) => orbit.send("set_frame", { frame }) : undefined}
+        />
+      )}
       <CommandLine run={runCommand} busy={ws.ui.phase === "opening"} />
 
       {selectedStep === "trajectory" && manifest && (

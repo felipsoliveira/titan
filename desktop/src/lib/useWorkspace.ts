@@ -20,7 +20,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import type { OrbitClient } from "./orbit";
-import type { CopilotEffect } from "./copilot";
+import type { CopilotEffect, SeriesResult } from "./copilot";
 import { SelectionQueue, localizeAnalysis } from "./exploration";
 import {
   type AnalysisResult,
@@ -58,6 +58,8 @@ export interface WorkspaceUi {
   chain: ChainPanel | null;
   depiction: Depiction | null;
   analysis: AnalysisResult | null;
+  /** The last trajectory measurement, drawn under the viewport until it is closed. */
+  series: SeriesResult | null;
   environment: AnalysisResult[];
   explorationBusy: boolean;
   explorationError: string;
@@ -111,8 +113,8 @@ function describeSelection(selection: Selection | null): string {
 const EMPTY: WorkspaceUi = {
   phase: "empty", geometry: null, model: null, selection: null, menu: null, menuAt: null,
   atom: null, residue: null, component: null, chain: null, depiction: null,
-  analysis: null, environment: [], explorationBusy: false, explorationError: "",
-  focusOnSelection: true, measurements: [], pendingMeasurement: null,
+  analysis: null, series: null, environment: [], explorationBusy: false, explorationError: "",
+  focusOnSelection: false, measurements: [], pendingMeasurement: null,
   hierarchy: null, named: [], namedError: "", sequence: [], findings: [], activeFinding: null,
   busy: "", error: "", labelsOn: true, hoveredAtom: -1,
   surfaceOn: false, surfaceMegabytes: 0, surfaceReason: "", traceRadius: 0.42,
@@ -138,7 +140,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
   const pending = useRef<{ id: string; kind: string; have: number } | null>(null);
   const geometryRef = useRef<GeometryPayload | null>(null);
   const selectionQueue = useRef(new SelectionQueue());
-  const focusPreference = useRef(true);
+  const focusPreference = useRef(false);
 
   /* ------------------------------------------------------------- opening */
 
@@ -633,6 +635,8 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
     [orbit, patch],
   );
 
+  const clearSeries = useCallback(() => patch({ series: null }), [patch]);
+
   const clearAnalysis = useCallback(() => {
     patch({ analysis: null });
     orbit.send("set_overlay", { id: null });
@@ -696,7 +700,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
     (sceneIndex: number, options: { focus?: boolean } = {}) => {
       orbit.send("select_atom_index", {
         scene_atom_index: sceneIndex,
-        focus: options.focus !== false,
+        focus: options.focus === true,
       });
       // select_atom_index emits atom_selected; do not send a duplicate RPC.
       // That event also carries the topology index for reduced-detail scenes.
@@ -917,6 +921,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
             color: "#2f6fed",
           });
         }
+        if (effect.series) patch({ series: effect.series });
         if (effect.named_changed) await refreshNamed();
         for (const action of effect.viewer_actions ?? []) {
           orbit.send("workspace_command", {
@@ -950,6 +955,7 @@ export function useWorkspace(orbit: OrbitClient, log: (line: string) => void) {
     attachFindings,
     focusFinding,
     clearAnalysis,
+    clearSeries,
     removeMeasurement,
     // Measure, as a tool that owns picking rather than as a rider on selection.
     beginMeasurement,

@@ -11,7 +11,7 @@
  * depends on a structure or claims anything about one.
  *
  * It is cheap by construction. Nothing but the moon is ever repainted; it moves
- * at 12 fps (full rate while dragged), and `prefers-reduced-motion` stops
+ * at the display's frame rate, and `prefers-reduced-motion` stops
  * it. The moon passes behind the planet on the far side of its orbit and in front
  * on the near side; the orbit ellipse is the planet's equatorial plane seen from
  * the render's camera, so the two agree (`ELEVATION` / `ROLL` in the script).
@@ -22,13 +22,13 @@ import { useCallback, useEffect, useRef } from "react";
 const MOON = {
   name: "Titan",
   /** Seconds per revolution. */
-  period: 110,
+  period: 24,
   /** The disc's diameter, as a percentage of the figure's width. */
   size: 8.5,
   /** The sprite shows this many disc diameters, so its haze is not clipped. */
   sprite: 2.6,
   /** Seconds for one turn on its own axis, at the resting orbital speed. */
-  spin: 16,
+  spin: 4,
 };
 
 const TAU = Math.PI * 2;
@@ -87,19 +87,28 @@ export function MoonSystem() {
   });
   const drag = useRef({ moved: 0, startX: 0, startY: 0, lastTheta: 0, lastTime: 0, velocity: 0, suppressClick: false });
 
-  // The moon is moved with `transform` only (no layout) and lives on its own
-  // compositor layer, so each frame repaints one small sprite, not the scene.
-  const paint = useCallback(() => {
+  // The moon is moved with `transform` only. Its size and the stage's width are measured when they change
+  // (ResizeObserver), never inside the loop: reading `clientWidth` right after writing a style forces a
+  // synchronous layout on every frame, which on the CPU-composited WebKitGTK was most of the cost at 60 fps.
+  const metrics = useRef({ width: 0, half: 0 });
+  const measure = useCallback(() => {
     const el = moon.current, box = stage.current;
     if (!el || !box) return;
+    metrics.current = { width: box.clientWidth, half: el.offsetWidth / 2 };
+  }, []);
+
+  const paint = useCallback(() => {
+    const el = moon.current;
+    if (!el) return;
     const { theta, spin } = sim.current;
-    const w = box.clientWidth;
+    const { width: w, half } = metrics.current;
+    if (!w) return;
     const x = ORBIT * Math.cos(theta);
     const y = ORBIT * FLATTEN * Math.sin(theta);
     const phi = (TILT * Math.PI) / 180;
     const px = w / 2 + (x * Math.cos(phi) - y * Math.sin(phi)) * w;
     const py = w / 2 + (x * Math.sin(phi) + y * Math.cos(phi)) * w;
-    el.style.transform = `translate3d(calc(${px.toFixed(1)}px - 50%), calc(${py.toFixed(1)}px - 50%), 0)`;
+    el.style.transform = `translate3d(${(px - half).toFixed(1)}px, ${(py - half).toFixed(1)}px, 0)`;
     // Titan turning on its axis: pick the sheet frame, and only write when it changes.
     const f = ((Math.floor((spin / TAU) * FRAMES) % FRAMES) + FRAMES) % FRAMES;
     if (f !== frame.current) {
@@ -113,24 +122,26 @@ export function MoonSystem() {
       el.style.zIndex = now === "front" ? "4" : "1";
       el.dataset.side = now;
     }
+    // The stage clips its paint (see `.mx-stage`), so near its left/right edge the hover label opens inward.
+    const edge = px < w * 0.3 ? "left" : px > w * 0.7 ? "right" : "";
+    if (edge !== el.dataset.edge) {
+      if (edge) el.dataset.edge = edge; else delete el.dataset.edge;
+    }
   }, []);
 
   useEffect(() => {
     const calm = reduced();
     let raf = 0;
     let last = performance.now();
-    let drawn = last;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       const s = sim.current;
       const dt = Math.min(0.1, (now - last) / 1000);
-      const excited = s.dragging || Math.abs(s.omega) > REST * 1.6;
-      // Resting: 12 fps. Being dragged or still coasting after a fling: full rate, because
-      // the user is watching it. It keeps going whether or not the window has focus; the
-      // browser itself stops the loop when the window is hidden or minimised.
-      if (document.hidden || (!excited && now - drawn < 83)) return;
+      // No frame-rate cap: with the stage's paint contained a 60 fps moon costs ~8.7% of a core in the real
+      // WebKitGTK (12 fps: 8%, uncontained 60 fps: 40%). The loop follows the display and stops when the window is hidden.
+      if (document.hidden) return;
       if (calm && !s.dragging) { last = now; return; }
-      last = now; drawn = now;
+      last = now;
       if (!s.dragging) {
         const target = s.dir * REST;                      // it never stops: orbiting and turning, always
         s.omega += (target - s.omega) * (1 - Math.exp(-dt / RELAX));
@@ -143,13 +154,14 @@ export function MoonSystem() {
     const resume = () => { last = performance.now(); };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("focus", resume);
-    const ro = new ResizeObserver(() => paint());
+    const ro = new ResizeObserver(() => { measure(); paint(); });
+    measure();
     if (stage.current) ro.observe(stage.current);
     return () => {
       cancelAnimationFrame(raf); ro.disconnect();
       document.removeEventListener("visibilitychange", resume); window.removeEventListener("focus", resume);
     };
-  }, [paint]);
+  }, [paint, measure]);
 
   /** The orbit angle that puts the moon under the pointer (inverse of `paint`). */
   const angleAt = (clientX: number, clientY: number) => {

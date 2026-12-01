@@ -187,3 +187,83 @@ def test_sidecar_refuses_to_save_while_a_run_is_in_progress(home, tmp_path):
     refused = _rpc(sidecar, "project.save_as", root=str(tmp_path / "later"))
     assert not refused.ok and "run" in str(refused.error).lower()
     assert not (tmp_path / "later").exists()
+
+
+# --------------------------------------------------- going back to the start screen
+
+
+def test_discard_deletes_a_scratch_project_and_only_a_scratch_project(home, tmp_path):
+    scratch = Project.create_scratch()
+    root = scratch.root
+    (root / "inputs" / "x.pdb").write_text("ATOM")
+    scratch.discard()
+    assert not root.exists()
+
+    permanent = Project.create(tmp_path / "mine.titan", "mine")
+    with pytest.raises(ValueError, match="temporary"):
+        permanent.discard()
+    assert (tmp_path / "mine.titan").is_dir(), "a saved project must never be deleted by a discard"
+
+
+def test_discard_refuses_a_temporary_flag_that_points_outside_the_scratch_folder(home, tmp_path):
+    """The flag lives in a file the user could have edited or moved; the location is checked too."""
+    elsewhere = Project.create(tmp_path / "precious.titan", "precious")
+    elsewhere.temporary = True
+    with pytest.raises(ValueError, match="scratch"):
+        elsewhere.discard()
+    assert (tmp_path / "precious.titan").is_dir()
+
+
+def test_sidecar_closes_a_project_back_to_the_start_screen(home, tmp_path):
+    from titan.session.sidecar import Sidecar
+
+    sidecar = Sidecar(emit=lambda line: None)
+    created = _rpc(sidecar, "project.create_scratch")
+    root = Path(created.result["project"]["root"])
+    sidecar._workspace_service = object()          # a structure was open
+    sidecar._trajectory = object()
+
+    closed = _rpc(sidecar, "project.close")
+    assert closed.ok and closed.result == {"closed": True, "discarded": False}
+    assert sidecar.project is None and sidecar._workspace_service is None and sidecar._trajectory is None
+    assert root.is_dir(), "closing without discard keeps the folder"
+    assert not _rpc(sidecar, "project.view").ok, "there is no open project any more"
+
+
+def test_sidecar_close_can_discard_a_scratch_project(home):
+    from titan.session.sidecar import Sidecar
+
+    sidecar = Sidecar(emit=lambda line: None)
+    root = Path(_rpc(sidecar, "project.create_scratch").result["project"]["root"])
+    closed = _rpc(sidecar, "project.close", discard=True)
+    assert closed.ok and closed.result["discarded"] is True
+    assert not root.exists() and sidecar.project is None
+
+
+def test_sidecar_close_with_discard_refuses_a_saved_project_and_leaves_it_open(home, tmp_path):
+    from titan.session.sidecar import Sidecar
+
+    sidecar = Sidecar(emit=lambda line: None)
+    _rpc(sidecar, "project.create_scratch")
+    _rpc(sidecar, "project.save_as", root=str(tmp_path / "keep"))
+    refused = _rpc(sidecar, "project.close", discard=True)
+    assert not refused.ok
+    assert sidecar.project is not None and (tmp_path / "keep").is_dir()
+
+
+def test_sidecar_refuses_to_close_while_a_run_is_in_progress(home):
+    from titan.session.sidecar import Sidecar
+
+    sidecar = Sidecar(emit=lambda line: None)
+    _rpc(sidecar, "project.create_scratch")
+    sidecar.project.start_run("inspect")
+    refused = _rpc(sidecar, "project.close")
+    assert not refused.ok and "run" in str(refused.error).lower()
+    assert sidecar.project is not None
+
+
+def test_closing_with_no_project_open_is_not_an_error(home):
+    from titan.session.sidecar import Sidecar
+
+    sidecar = Sidecar(emit=lambda line: None)
+    assert _rpc(sidecar, "project.close").ok

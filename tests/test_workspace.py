@@ -709,7 +709,9 @@ def test_only_the_commands_that_act_on_the_scene_are_marked_scene():
     into the scene panel where the user cannot aim it at anything.
     """
     marked = {command.command_id for command in CATALOGUE if command.scene}
-    assert marked == {"view.reset", "representation.clear"}, (
+    # view.slab / view.fog / view.undo are scene commands by nature: a section plane, depth fog and "take back my last
+    # appearance change" have no target. slab and fog need a value, so the scene panel leaves them to the command line.
+    assert marked == {"view.reset", "representation.clear", "view.slab", "view.fog", "view.undo"}, (
         f"the set of scene commands changed: {sorted(marked)}"
     )
     # They stay in the catalogue and stay runnable. This is about placement,
@@ -741,7 +743,7 @@ def test_the_shell_puts_the_scene_commands_where_the_flag_says():
         "the scene panel does not render the scene commands, so the move "
         "removed them from the interface rather than relocating them"
     )
-    assert "filter((c) => c.scene)" in app, (
+    assert "c.scene && Object.keys(c.parameters).length === 0" in app, (
         "the panel is handed a hand-written list of commands instead of the "
         "ones the catalogue marks"
     )

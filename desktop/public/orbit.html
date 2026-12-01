@@ -179,6 +179,18 @@
     .selection-tag[hidden] { display: none; }
     .selection-tag .tag-note { opacity: .85; font-weight: 500; }
 
+    /* The wheel cuts the front of the structure away (a section, as in PyMOL). Without a mark, a cut left behind
+       looks exactly like a protein that is not there, so while any of it is cut this says so and undoes it. */
+    .slab-chip {
+      position: absolute; left: 50%; bottom: 16px; z-index: 6; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px;
+      background: rgba(22, 32, 51, .88); color: #fff; border: 0; cursor: pointer;
+      font: 600 11.5px/1 inherit; letter-spacing: .01em; box-shadow: 0 2px 10px rgba(22, 32, 51, .25);
+    }
+    .slab-chip[hidden] { display: none; }
+    .slab-chip:hover, .slab-chip:focus-visible { background: #2f6fed; outline: none; }
+    .slab-chip .slab-note { opacity: .75; font-weight: 500; }
+
     .axis-gizmo {
       position: absolute; right: 18px; bottom: 18px; width: 62px; height: 62px;
       z-index: 5; pointer-events: none; opacity: .85;
@@ -547,6 +559,8 @@
        from the molecule and back. Distinct from the Labels tool, which names
        every atom of the selection and answers a different question. -->
   <div id="selectionTag" class="selection-tag" aria-live="polite" hidden></div>
+  <button id="slabChip" class="slab-chip" type="button" hidden data-testid="slab-chip"
+          title="Roll the wheel back to bring it back, or click"></button>
   <svg id="axisGizmo" class="axis-gizmo" viewBox="-30 -30 60 60" aria-hidden="true">
     <line id="gizmoX" x1="0" y1="0" x2="20" y2="0" stroke="#c0504d" stroke-width="1.8" />
     <line id="gizmoY" x1="0" y1="0" x2="0" y2="-20" stroke="#37a37a" stroke-width="1.8" />
@@ -885,7 +899,16 @@ window.TitanGL = (() => {
     // the sphere's silhouette under perspective, because the widest part of a
     // sphere seen from a finite distance projects outside the tangent square.
     vec3 offset = vec3(quad * r * 1.08, 0.0);
-    gl_Position = uProjection * vec4(centreView.xyz + offset, 1.0);
+    /* **The quad lies behind the sphere, not through its middle.** A section plane (the slab) is the projection's
+       near plane, and a billboard through the centre is dropped whole the moment the centre is in front of it,
+       although the sphere's far cap is still behind the plane and should be drawn. Placed one radius back it is
+       dropped only when the whole sphere is cut. It is widened by the ratio of depths so it covers exactly the
+       pixels it did before; the fragment stage solves the sphere itself and does not care where the quad is.
+       Orthographic projections do not scale with depth, so there the ratio is one. */
+    float quadBack = r * 1.08;
+    float depthC = max(-centreView.z, 1e-3);
+    float widen = uProjection[2][3] != 0.0 ? (depthC + quadBack) / depthC : 1.0;
+    gl_Position = uProjection * vec4((centreView.xy + offset.xy) * widen, centreView.z - quadBack, 1.0);
 
     vColour = colour;
     vPick = pick;
@@ -925,6 +948,12 @@ window.TitanGL = (() => {
   uniform vec3 uFocusColour;
   uniform float uAmbient;
   uniform int uFlat;
+  //: Distance from the camera to the front section plane, 0 for none. The projection's near plane cuts everything
+  //: made of real triangles; these impostors write their own depth, which the hardware clamps rather than clips, so
+  //: they have to be cut here.
+  uniform float uSlabNear;
+  //: The rear section plane, likewise: distance from the camera, 0 for none. What lies beyond it is not drawn.
+  uniform float uSlabFar;
 
   out vec4 fragColour;
 
@@ -950,6 +979,12 @@ void main() {
 
     float zOffset = sqrt(max(limit - squared, 0.0)) * vRadius;
     vec3 surface = vCentreView + vec3(vQuad * vRadius, zOffset);
+
+    // The section. A halo is a flat marker at its atom's centre, so it goes with the centre; an atom is cut where
+    // its own surface crosses the plane, which is what makes it a section through the sphere and not a pop.
+    float sectionDepth = uHaloPass > 0 ? -vCentreView.z : -surface.z;
+    if (uSlabNear > 0.0 && sectionDepth < uSlabNear) discard;
+    if (uSlabFar > 0.0 && sectionDepth > uSlabFar) discard;
 
     // True depth, so spheres occlude one another exactly and no CPU sort is
     // needed. This is the whole reason the old renderer had to depth-sort
@@ -1276,7 +1311,11 @@ void main() {
     float r = radius * uRadiusScale + uProbe;
     vec4 centreView = uView * vec4(centre, 1.0);
     vec3 offset = vec3(quad * r * 1.08, 0.0);
-    gl_Position = uProjection * vec4(centreView.xyz + offset, 1.0);
+    // Behind the sphere and widened to the same pixels: see the sphere pass, which has the reasoning.
+    float quadBack = r * 1.08;
+    float depthC = max(-centreView.z, 1e-3);
+    float widen = uProjection[2][3] != 0.0 ? (depthC + quadBack) / depthC : 1.0;
+    gl_Position = uProjection * vec4((centreView.xy + offset.xy) * widen, centreView.z - quadBack, 1.0);
     vCentreView = centreView.xyz;
     vRadius = r;
     vQuad = quad * 1.08;
@@ -1292,6 +1331,8 @@ void main() {
   in vec3 vColour;
 
   uniform mat4 uProjection;
+  uniform float uSlabNear;      // the front section plane, as in the sphere pass; 0 for none
+  uniform float uSlabFar;       // the rear one; 0 for none
 
   layout(location = 0) out vec4 fragDepth;   // view-space z, and the colour
   layout(location = 1) out vec4 fragColour;
@@ -1303,6 +1344,8 @@ void main() {
 
     float zOffset = sqrt(max(limit - squared, 0.0)) * vRadius;
     vec3 surface = vCentreView + vec3(vQuad * vRadius, zOffset);
+    if (uSlabNear > 0.0 && -surface.z < uSlabNear) discard;
+    if (uSlabFar > 0.0 && -surface.z > uSlabFar) discard;
 
     vec4 clip = uProjection * vec4(surface, 1.0);
     gl_FragDepth = (clip.z / clip.w) * 0.5 + 0.5;
@@ -2018,10 +2061,12 @@ void main() {
 
   const MESH_VERT = `#version 300 es
   precision highp float;
+  invariant gl_Position;   // the translucent surface draws twice (depth, then colour) and the second keeps what is EQUAL
 
   layout(location = 0) in vec3 position;
   layout(location = 1) in vec3 normal;
   layout(location = 2) in vec3 colour;
+  layout(location = 3) in float ao;       // 1 = open sky, down to ~0.2 at the bottom of a cleft
 
   uniform mat4 uView;
   uniform mat4 uProjection;
@@ -2029,6 +2074,7 @@ void main() {
   out vec3 vNormal;
   out vec3 vColour;
   out vec3 vViewPosition;
+  out float vSky;
 
   void main() {
     vec4 viewPosition = uView * vec4(position, 1.0);
@@ -2038,6 +2084,7 @@ void main() {
     vNormal = mat3(uView) * normal;
     vColour = colour;
     vViewPosition = viewPosition.xyz;
+    vSky = ao;
   }`;
 
   const MESH_FRAG = `#version 300 es
@@ -2046,6 +2093,7 @@ void main() {
   in vec3 vNormal;
   in vec3 vColour;
   in vec3 vViewPosition;
+  in float vSky;
 
   uniform float uOpacity;
   uniform float uAmbient;
@@ -2053,7 +2101,7 @@ void main() {
   uniform float uTintAmount;
   uniform int uUniformColour;
   uniform float uRoughness;
-
+  uniform float uOcclusion;     // 0 none .. 1.2 strong: how much of the baked occlusion is shown
   out vec4 fragColour;
 
   void main() {
@@ -2102,14 +2150,31 @@ void main() {
 
     float fresnel = pow(1.0 - max(dot(normal, view), 0.0), 4.5) * 0.10;
 
-    vec3 lit = base * (ambient + keyColour * key + fillColour * fill)
-             + rimColour * rim + vec3(specular) + fresnel * skyColour;
+    // What the rest of the molecule hides from the sky. It takes most of the ambient light and a good part of the key and
+    // the fill (a cleft is dark even where it faces the lamp), and the highlight and the rim not at all: a wet shine
+    // does not sink into a groove. Without it a cleft is shaded like a bump facing the same way.
+    float sky = clamp(1.0 - uOcclusion * (1.0 - vSky), 0.0, 1.0);
+    float direct = mix(1.0, sky, 0.65);
+
+    vec3 lit = base * (ambient * sky + (keyColour * key + fillColour * fill) * direct)
+             + rimColour * rim * sky + vec3(specular) * direct + fresnel * skyColour * sky;
 
     // Filmic roll-off, then gamma: highlights compress instead of clipping.
     lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
     lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 1.05));
 
-    fragColour = vec4(lit, uOpacity);
+    // The tone curve lifts the dark channels and the fill and sky light are added in a bluish white, so a pure red came
+    // out pink and every surface read as grey. Putting back some of the saturation that the pipeline took out is what
+    // makes the atoms' colours legible on the surface.
+    float grey = dot(lit, vec3(0.299, 0.587, 0.114));
+    lit = clamp(mix(vec3(grey), lit, 1.32), 0.0, 1.0);
+
+    // Glass is clearer where you look straight through it and denser at the rim, where the line of sight runs along the
+    // surface. A flat alpha makes a translucent surface a uniform fog; this keeps the silhouette readable at low opacity.
+    float rimEdge = pow(1.0 - max(dot(normal, view), 0.0), 2.0);
+    float coverage = uOpacity >= 0.999 ? 1.0 : mix(uOpacity, min(1.0, uOpacity * 1.6 + 0.12), rimEdge);
+
+    fragColour = vec4(lit, coverage);
   }`;
 
   const LINE_VERT = `#version 300 es
@@ -2460,7 +2525,7 @@ void main() {
       'uSelectColour', 'uHighlightColour', 'uFocusColour',
       'uAmbient', 'uFlat',
       'uHaloPass', 'uHaloPixels', 'uHaloFocusPixels', 'uHaloColour',
-      'uPixelA', 'uPixelB',
+      'uPixelA', 'uPixelB', 'uSlabNear', 'uSlabFar',
     ]);
     const bondUniforms = uniforms(gl, bondProgram, [
       'uView', 'uProjection', 'uStyleBondRadius',
@@ -2472,7 +2537,7 @@ void main() {
     const lineUniforms = uniforms(gl, lineProgram, ['uView', 'uProjection']);
     const meshUniforms = uniforms(gl, meshProgram, [
       'uView', 'uProjection', 'uOpacity', 'uAmbient', 'uTint', 'uTintAmount',
-      'uUniformColour', 'uRoughness',
+      'uUniformColour', 'uRoughness', 'uOcclusion',
     ]);
     const cartoonUniforms = uniforms(gl, cartoonProgram, [
       'uView', 'uProjection', 'uAmbient',
@@ -2483,7 +2548,7 @@ void main() {
     ]);
     const surfaceDepthUniforms = surfaceDepthProgram
       ? uniforms(gl, surfaceDepthProgram,
-                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale'])
+                 ['uView', 'uProjection', 'uProbe', 'uRadiusScale', 'uSlabNear', 'uSlabFar'])
       : null;
     const surfaceBlurUniforms = surfaceBlurProgram
       ? uniforms(gl, surfaceBlurProgram,
@@ -2676,6 +2741,7 @@ void main() {
       meshPosition: gl.createBuffer(),
       meshNormal: gl.createBuffer(),
       meshColour: gl.createBuffer(),
+      meshAo: gl.createBuffer(),
       meshIndex: gl.createBuffer(),
       // The cartoon has its own set. It is not the surface: the two coexist —
       // a translucent envelope over a ribbon is the common picture — and one
@@ -2900,6 +2966,10 @@ void main() {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshColour);
       gl.enableVertexAttribArray(2);
       gl.vertexAttribPointer(2, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+      // How much of the sky the vertex sees, one byte (255 = all of it). Baked by the backend from the voxel grid.
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshAo);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, true, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.meshIndex);
       gl.bindVertexArray(null);
     }
@@ -3141,6 +3211,11 @@ void main() {
       fov: Math.PI / 4,
       near: 1, far: 4000,
       clipNear: 0, clipFar: 1,
+      //: Distance from the camera to the front section plane, 0 for none. It is also the projection's near plane
+      //: (real triangles are cut by the hardware); the impostor shaders cut themselves with it. See `uSlabNear`.
+      slabNear: 0,
+      //: The rear section plane: distance to it, 0 for none. Also the projection's far plane when set.
+      slabFar: 0,
     };
 
     const viewMatrix = identity();
@@ -3304,7 +3379,11 @@ void main() {
       //: across a ribbon, or the shadow hugs the silhouette and reads as an
       //: outline rather than as occlusion.
       depthCueRadius: 14.0,
-      fogEnabled: true,
+      //: **Off.** Fog used to start at 1.4 radii and the camera opens at 2.6, so the far half of every structure was
+      //: drawn 40-80% of the way to the background from the first frame (a protein "that was not there"), and it
+      //: dissolved the whole thing as you zoomed out. Depth is read from occlusion and from the slab now (the wheel
+      //: moves a section plane, as in PyMOL). Still available: the `fog` command turns it on.
+      fogEnabled: false,
       fogNear: 40.0,
       fogFar: 140.0,
       fogColour: [0.976, 0.980, 0.988],
@@ -3356,10 +3435,10 @@ void main() {
       //: upward and everything saturates; a mid tone keeps both the shadow and
       //: the highlight on the curve.
       surfaceTint: [0.66, 0.70, 0.78],
-      surfaceTintAmount: 0.18,
+      surfaceTintAmount: 0.10,
       //: One colour for the whole surface. On by default: the shape is what a
       //: surface is for, and per-element colouring makes it harder to read.
-      surfaceUniformColour: true,
+      surfaceUniformColour: false,
       // Cartoon/tube thickness, in ångström. A polyline has no thickness at
       // all, which is why the old "cartoon" read as a wire.
       traceRadius: 0.42,
@@ -3371,7 +3450,24 @@ void main() {
       gl.viewport(0, 0, width, height);
     }
 
+    let slabUploaded = -1, slabFarUploaded = -1;
+    /** Hand the section planes to the two programs that draw their own depth. Per program state, so only on change. */
+    function uploadSlab() {
+      if (camera.slabNear === slabUploaded && camera.slabFar === slabFarUploaded) return;
+      slabUploaded = camera.slabNear;
+      slabFarUploaded = camera.slabFar;
+      gl.useProgram(sphereProgram);
+      gl.uniform1f(sphereUniforms.uSlabNear, camera.slabNear);
+      gl.uniform1f(sphereUniforms.uSlabFar, camera.slabFar);
+      if (surfaceDepthProgram) {
+        gl.useProgram(surfaceDepthProgram);
+        gl.uniform1f(surfaceDepthUniforms.uSlabNear, camera.slabNear);
+        gl.uniform1f(surfaceDepthUniforms.uSlabFar, camera.slabFar);
+      }
+    }
+
     function updateMatrices(width, height) {
+      uploadSlab();
       const aspect = width / Math.max(height, 1);
       orbitView(viewMatrix, camera.yaw, camera.pitch, camera.distance, camera.focus);
       if (camera.projection === 'orthographic') {
@@ -3410,8 +3506,12 @@ void main() {
         gl.disable(gl.BLEND);
       } else {
         gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        // Colour blends by the source alpha; the canvas's own alpha must not. With the plain two-argument blend a pixel
+        // painted at alpha 0.5 left the canvas at 0.75, the page showed through it, and translucent surfaces changed
+        // colour abruptly against the window behind them.
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       }
+      if (state.colourless) gl.colorMask(false, false, false, false);
       if (state.cull) {
         gl.enable(gl.CULL_FACE);
         gl.cullFace(state.cull);
@@ -4188,6 +4288,7 @@ void main() {
       gl.uniform1f(meshUniforms.uTintAmount, style.surfaceTintAmount);
       gl.uniform1i(meshUniforms.uUniformColour, style.surfaceUniformColour ? 1 : 0);
       gl.uniform1f(meshUniforms.uRoughness, style.surfaceRoughness);
+      gl.uniform1f(meshUniforms.uOcclusion, style.surfaceOcclusion);
 
       // Ghost mode discards part of the surface with screen-door coverage, so
       // there are no semitransparent layers to sort: kept fragments write
@@ -4198,9 +4299,20 @@ void main() {
         indexCount: scene.meshIndexCount,
         opacity: style.surfaceOpacity,
       });
+      if (translucent) {
+        // One layer, not however many the triangles happen to stack. Drawn in index order, a pocket's far wall and its
+        // near wall blend in whichever order they came, which is the blotchy, banded look a translucent surface had.
+        // So the surface first writes depth alone, and the colour pass then keeps only the fragments at that depth: the
+        // nearest layer, blended once over what is behind it.
+        beginPass({ cull: gl.BACK, colourless: true, blend: false });
+        gl.drawElements(gl.TRIANGLES, scene.meshIndexCount, gl.UNSIGNED_INT, 0);
+        beginPass({ cull: gl.BACK, depthMask: false });
+        gl.depthFunc(gl.EQUAL);
+      }
       gl.drawElements(gl.TRIANGLES, scene.meshIndexCount, gl.UNSIGNED_INT, 0);
       metrics.drawCalls++;
       metrics.trianglesDrawn += scene.meshIndexCount / 3;
+      if (translucent) { gl.depthFunc(gl.LEQUAL); gl.colorMask(true, true, true, true); }
       gl.bindVertexArray(null);
     }
 
@@ -4562,6 +4674,27 @@ void main() {
         gl.bindBuffer(gl.ARRAY_BUFFER, buffers.colour);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, colours);
         if (scene.bondCount) this.rebuildBonds();
+        this.recolourMesh(colours);
+        return true;
+      },
+
+      /**
+       * The surface follows the atoms' colours, so `color red :ASP` reddens the surface over those residues the way it
+       * does in PyMOL and ChimeraX. Each vertex knows its nearest atom (`meshAtoms`, sent by the backend), and its colour
+       * is that atom's. Written only to the one buffer; nothing is rebuilt.
+       */
+      recolourMesh(colours) {
+        const atoms = scene.meshAtoms;
+        if (!atoms || !scene.meshIndexCount || !colours) return false;
+        const out = new Uint8Array(atoms.length * 3);
+        for (let v = 0; v < atoms.length; v++) {
+          const a = atoms[v] * 3;
+          if (a + 2 >= colours.length) continue;
+          out[v * 3] = colours[a]; out[v * 3 + 1] = colours[a + 1]; out[v * 3 + 2] = colours[a + 2];
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshColour);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out);
+        pickFresh = false;
         return true;
       },
 
@@ -4584,12 +4717,18 @@ void main() {
         pickFresh = false;
         if (!mesh || !mesh.index || !mesh.index.length) {
           scene.meshIndexCount = 0;
+          scene.meshAtoms = null;
           meshBytesLive = 0;
           return 0;
         }
+        scene.meshAtoms = mesh.atoms && mesh.atoms.length === mesh.position.length / 3 ? mesh.atoms : null;
         upload(buffers.meshPosition, mesh.position);
         upload(buffers.meshNormal, mesh.normal);
         upload(buffers.meshColour, mesh.colour);
+        // A mesh without occlusion (an older backend) sees the whole sky everywhere, so it draws as it always did.
+        const ao = mesh.ao && mesh.ao.length === mesh.position.length / 3
+          ? mesh.ao : new Uint8Array(mesh.position.length / 3).fill(255);
+        upload(buffers.meshAo, ao);
         // The element buffer is bound through the mesh's own vertex array.
         // Binding ELEMENT_ARRAY_BUFFER while some *other* vertex array is
         // current rewrites that one's index binding, which is a corruption
@@ -4601,7 +4740,7 @@ void main() {
 
         scene.meshIndexCount = mesh.index.length;
         meshBytesLive = mesh.position.byteLength + mesh.normal.byteLength
-                      + mesh.colour.byteLength + mesh.index.byteLength;
+                      + mesh.colour.byteLength + mesh.index.byteLength + ao.byteLength;
         metrics.bufferUploads++;
         metrics.bufferBytes += meshBytesLive;
         return scene.meshIndexCount / 3;
@@ -4776,8 +4915,12 @@ void main() {
       setSurface(options) {
         pickFresh = false;
         const wanted = options.enabled !== false;
-        if (!wanted && style.showSurface) releaseSurfaceTargets();
-        style.showSurface = wanted && !!surfaceDepthProgram;
+        // A built mesh *is* the surface. The preview is for selections too large to mesh, and drawing it as well put a
+        // second, different surface over the real one: the Scene panel's opacity slider sends `enabled: true` with every
+        // change, which is what made moving it look so wrong.
+        const preview = wanted && scene.meshIndexCount === 0;
+        if (!preview && style.showSurface) releaseSurfaceTargets();
+        style.showSurface = preview && !!surfaceDepthProgram;
         if (options.probe !== undefined) style.surfaceProbe = Number(options.probe);
         if (options.opacity !== undefined) style.surfaceOpacity = Number(options.opacity);
         if (options.smoothing !== undefined) {
@@ -5181,6 +5324,9 @@ void main() {
        * out afterwards.
        */
       debug: {
+        surfaceState() {
+          return { available: true, mesh: scene.meshIndexCount > 0, preview: !!style.showSurface, opacity: style.surfaceOpacity };
+        },
         /** Record every pass of the next frames. Returns the previous flag. */
         tracePasses(on) {
           const was = trace.on;
@@ -5746,6 +5892,12 @@ window.TitanScene = (() => {
     width: 0, height: 0, dpr: 1,
     yaw: -0.34, pitch: 0.16, targetYaw: -0.34, targetPitch: 0.16,
     zoom: 1, targetZoom: 1,
+    //: How much of the structure's depth has been cut away from the front, 0..SLAB_MAX. A view, not an edit: it
+    //: moves the section plane and nothing else, and it is not remembered across a new structure.
+    slab: 0,
+    //: The same from behind: the fraction of the depth cut away from the back. With `slab` it leaves a slice; the two
+    //: never add up to more than SLAB_MAX.
+    slabBack: 0,
     dragging: false, moved: false, lastX: 0, lastY: 0,
     hovered: null, selected: null,
     // Development only. Non-zero makes the ribbon builder keep its frames and
@@ -6227,6 +6379,10 @@ window.TitanScene = (() => {
   //: overshoots on every event.
   const DOLLY_STEP = 1.1;
   const DOLLY_FINE = 1.02;
+  //: The wheel moves the front section plane, as it does in PyMOL: each notch takes this fraction of the structure's
+  //: depth, and the plane never reaches the far side (SLAB_MAX), so there is always something left to roll back from.
+  const SLAB_STEP = 0.04;
+  const SLAB_MAX = 0.96;
 
   //: How far the keyboard moves per press, as a fraction of the visible
   //: height. Proportional to distance for the same reason the drag is.
@@ -6318,6 +6474,56 @@ window.TitanScene = (() => {
     invalidate('camera');
   }
 
+  /**
+   * Move the front section plane through the structure. Positive `notches` cuts deeper (the wheel rolled away from
+   * you), negative brings the front back. Nothing is hidden or dimmed: the part in front of the plane is simply not
+   * there, and it is all there again at zero.
+   */
+  function slabCamera(notches) {
+    const next = Math.max(0, Math.min(SLAB_MAX - state.slabBack, state.slab + notches * SLAB_STEP));
+    if (next === state.slab) return;
+    state.slab = next;
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** The rear plane, moved the same way (Alt + wheel): positive `notches` cuts in from behind. */
+  function slabBackCamera(notches) {
+    const next = Math.max(0, Math.min(SLAB_MAX - state.slab, state.slabBack + notches * SLAB_STEP));
+    if (next === state.slabBack) return;
+    state.slabBack = next;
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** Set the section outright (a command, a test). The front keeps what it asks for; the back gets what is left of SLAB_MAX. */
+  function setSection(front, back) {
+    if (Number.isFinite(front)) state.slab = Math.max(0, Math.min(SLAB_MAX, front));
+    if (Number.isFinite(back)) state.slabBack = Math.max(0, back);
+    state.slabBack = Math.min(state.slabBack, SLAB_MAX - state.slab);
+    state.focusAnimation = null;
+    invalidate('camera');
+  }
+
+  /** The chip that says part of the structure is cut away, and undoes it. Touches the DOM only when the number changes. */
+  let slabShown = -1;
+  function syncSlabChip() {
+    const front = Math.round(state.slab * 100), back = Math.round(state.slabBack * 100);
+    const key = front * 1000 + back;
+    if (key === slabShown) return;
+    slabShown = key;
+    const chip = document.getElementById('slabChip');
+    if (!chip) return;
+    chip.hidden = front === 0 && back === 0;
+    const where = back === 0 ? `Section ${front}%` : front === 0 ? `Section from behind ${back}%` : `Section front ${front}% · back ${back}%`;
+    if (!chip.hidden) chip.innerHTML = `${where} <span class="slab-note">· wheel back or click to restore</span>`;
+  }
+  document.getElementById('slabChip')?.addEventListener('click', () => {
+    state.slab = 0; state.slabBack = 0;
+    state.slabBack = 0;
+    invalidate('camera');
+  });
+
   /** Translate along the view direction. Positive `amount` moves closer. */
   function dollyCamera(amount, fine) {
     const factor = Math.pow(fine ? DOLLY_FINE : DOLLY_STEP, amount);
@@ -6401,6 +6607,10 @@ window.TitanScene = (() => {
       yaw: Number(state.yaw.toFixed(4)),
       pitch: Number(state.pitch.toFixed(4)),
       zoom: Number(state.zoom.toFixed(4)),
+      //: The fraction of the structure's depth cut away from the front by the wheel; 0 is the whole structure.
+      slab: Number(state.slab.toFixed(4)),
+      slab_back: Number(state.slabBack.toFixed(4)),
+      fog_enabled: glReady ? !!engine.style.fogEnabled : false,
       // What the last gesture asked for, as opposed to where the smoothing has
       // reached this frame. The two differ for a few hundred milliseconds after
       // every interaction, and anything asserting on a gesture wants this one.
@@ -6585,7 +6795,7 @@ window.TitanScene = (() => {
       }
     }
     if (state.highlighted && state.highlighted.size) {
-      dimOthers = true;
+      // (`dimOthers` already says so: `attenuatesTheStructure` reads `state.highlighted`)
       const residues = state.structure.residues;
       for (let r = 0; r < residues.length; r++) {
         if (!state.highlighted.has(residues[r].id)) continue;
@@ -7416,6 +7626,12 @@ window.TitanScene = (() => {
   //: the pointer cannot return from.
   const PITCH_LIMIT = 1.35;
 
+  /** The same angle as `wanted`, plus or minus whole turns, that is nearest `current`: a reset after a few spins goes the short way. */
+  function nearestTurn(wanted, current) {
+    const turn = Math.PI * 2;
+    return wanted + Math.round((current - wanted) / turn) * turn;
+  }
+
   //: How flat a side chain has to be before its plane is allowed to decide the
   //: view: the spread out of the plane, as a fraction of the spread in it. A
   //: ring is around 0.05 and a branched chain is around 0.5.
@@ -7634,7 +7850,7 @@ window.TitanScene = (() => {
     if (!direction) return false;
 
     const pitch = Math.asin(Math.max(-1, Math.min(1, -direction[1])));
-    state.targetPitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch));
+    state.targetPitch = nearestTurn(Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch)), state.pitch);
     // Yaw is an angle on a circle and the camera interpolates it linearly, so
     // the target is brought within half a turn of where the camera actually
     // is. Otherwise a ten degree turn across the seam animates as the three
@@ -8805,7 +9021,35 @@ window.TitanScene = (() => {
    * and far planes are set from the same extent — a fixed near plane clipped
    * the front of a 90 Å box at every zoom past 3.
    */
+  //: The extent of the atoms along the line of sight, as the largest and smallest `forward . (atom - focus)`. Cached on
+  //: what it depends on, and sampled when there are very many atoms: it only has to say where the front and back of
+  //: the structure are, to a fraction of an angstrom, once per change of view.
+  let depthRangeCache = { key: '', low: 0, high: 0 };
+  const DEPTH_RANGE_SAMPLES = 20000;
+  function viewDepthRange(structure, focus) {
+    const atoms = structure.atoms || [];
+    const key = `${atoms.length}|${structure.label}|${state.yaw.toFixed(4)}|${state.pitch.toFixed(4)}|`
+      + `${focus[0].toFixed(3)},${focus[1].toFixed(3)},${focus[2].toFixed(3)}`;
+    if (depthRangeCache.key === key) return depthRangeCache;
+    const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+    const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+    // The third row of the view rotation: how far an atom lies from the focus along the camera's own axis.
+    const rx = cp * sy, ry = -sp, rz = cp * cy;
+    const stride = Math.max(1, Math.floor(atoms.length / DEPTH_RANGE_SAMPLES));
+    let low = Infinity, high = -Infinity;
+    for (let i = 0; i < atoms.length; i += stride) {
+      const a = atoms[i];
+      const d = rx * (a.x - focus[0]) + ry * (a.y - focus[1]) + rz * (a.z - focus[2]);
+      if (d < low) low = d;
+      if (d > high) high = d;
+    }
+    if (!(low <= high)) { const r = Math.max(structure.radius, 1); low = -r; high = r; }
+    depthRangeCache = { key, low, high };
+    return depthRangeCache;
+  }
+
   function drawGL() {
+    syncSlabChip();
     const structure = state.structure;
     if (!structure) {
       engine.draw(state.width, state.height);
@@ -8829,12 +9073,31 @@ window.TitanScene = (() => {
     engine.camera.projection = state.projection || 'perspective';
     engine.camera.near = Math.max(distance - extent * 3, 0.1);
     engine.camera.far = distance + extent * 4;
+    // The front section plane. The slab is a fraction of the depth the atoms really occupy along the line of sight
+    // (the bounding sphere's diameter is a loose upper bound, and measured against it the first few notches of the
+    // wheel cut nothing at all), so every notch removes something, at any zoom and from any side.
+    let plane = 0, rear = 0;
+    if (state.slab > 0 || state.slabBack > 0) {
+      const range = viewDepthRange(structure, focus);
+      const front = Math.max(distance - range.high, 0);
+      const back = Math.max(distance - range.low, front);
+      plane = front + state.slab * (back - front);
+      rear = back - state.slabBack * (back - front);
+    }
+    engine.camera.slabNear = state.slab > 0 ? Math.max(plane, 0.1) : 0;
+    if (state.slab > 0) engine.camera.near = Math.max(engine.camera.near, engine.camera.slabNear);
+    // The rear plane is also where the projection ends, which is what cuts the cartoon and the bonds (real triangles).
+    engine.camera.slabFar = state.slabBack > 0 ? Math.max(rear, engine.camera.slabNear + 0.05, 0.2) : 0;
+    if (state.slabBack > 0) engine.camera.far = Math.min(engine.camera.far, engine.camera.slabFar);
 
     engine.draw(state.width, state.height);
   }
 
   /* ------------------------------------------------------------- load */
   function loadScene(scene) {
+    state.slab = 0; state.slabBack = 0;
+    state.geometry = null;              // the scene route has its own colours; a stale geometry buffer must not shadow them
+    forgetAppearanceHistory();
     state.scene = scene;
     state.which = 'original';
     state.diagnosticsById = new Map(scene.diagnostics.map((d) => [d.id, d]));
@@ -9026,6 +9289,8 @@ window.TitanScene = (() => {
    * difference is entirely in objects the WebView never has to allocate.
    */
   function loadGeometry(payload) {
+    state.slab = 0; state.slabBack = 0;
+    forgetAppearanceHistory();
     const decoded = window.TitanScene.decodeGeometry(payload);
     state.geometry = decoded;
 
@@ -10566,11 +10831,11 @@ window.TitanScene = (() => {
    * middle of every right-drag pan.
    */
 
-  const MODE_NONE = 0, MODE_ORBIT = 1, MODE_PAN = 2;
+  const MODE_NONE = 0, MODE_ORBIT = 1, MODE_PAN = 2, MODE_ZOOM = 3;
 
   function modeFor(event) {
     if (event.button === 1) return MODE_PAN;                 // middle
-    if (event.button === 2) return MODE_PAN;                 // right, until it is a click
+    if (event.button === 2) return MODE_ZOOM;                // right: zoom as it is dragged, a menu if it is only a click
     if (event.button === 0) return event.shiftKey ? MODE_PAN : MODE_ORBIT;
     return MODE_NONE;
   }
@@ -10686,9 +10951,26 @@ window.TitanScene = (() => {
       }
       if (state.dragMode === MODE_PAN) {
         panCamera(dx, dy);
+      } else if (state.dragMode === MODE_ZOOM) {
+        // Up brings it closer, as in PyMOL. Fifty pixels is one wheel notch of zoom.
+        dollyCamera(-dy / 50, false);
       } else {
-        state.targetYaw += dx * 0.006;
-        state.targetPitch = Math.max(-1.35, Math.min(1.35, state.targetPitch + dy * 0.006));
+        // No end stop, over the poles or round the sides: the molecule is turned, not looked at from a rail. Past the pole
+        // the picture is upside down, and a drag to the right must still carry the near side to the right, which on the
+        // yaw axis is the other sign.
+        const upsideDown = Math.cos(state.targetPitch) < 0;
+        state.targetYaw += (upsideDown ? -dx : dx) * 0.006;
+        state.targetPitch += dy * 0.006;
+        // Many turns in, keep the numbers small (a whole number of turns changes nothing on screen).
+        const tidy = Math.PI * 2 * 20;
+        if (Math.abs(state.targetPitch) > tidy) {
+          const shift = Math.sign(state.targetPitch) * tidy;
+          state.targetPitch -= shift; state.pitch -= shift;
+        }
+        if (Math.abs(state.targetYaw) > tidy) {
+          const shift = Math.sign(state.targetYaw) * tidy;
+          state.targetYaw -= shift; state.yaw -= shift;
+        }
         invalidate('camera');
       }
       state.lastX = e.clientX; state.lastY = e.clientY;
@@ -10815,14 +11097,17 @@ window.TitanScene = (() => {
     applyQuality();
   });
 
-  canvas.addEventListener('wheel', (e) => {
+  const onWheel = (e) => {
     e.preventDefault();
 
     // A trackpad pinch arrives as a wheel event with `ctrlKey` set and no key
     // held — the browser synthesises it. The same branch therefore serves
-    // Ctrl-scroll and pinch, which is what the platform intends.
+    // Ctrl-scroll and pinch, which is what the platform intends. A pinch is a
+    // stream of small fractional deltas and wants the fine step; a real wheel
+    // notch is a whole hundred or so and takes the ordinary one.
     if (e.ctrlKey) {
-      dollyCamera(-e.deltaY / 40, true);
+      const notch = Math.abs(e.deltaY) >= 50;
+      dollyCamera(notch ? -e.deltaY / 100 : -e.deltaY / 40, !notch);
       return;
     }
     // A two-finger horizontal swipe pans rather than dollies. Checking which
@@ -10832,8 +11117,18 @@ window.TitanScene = (() => {
       panCamera(-e.deltaX, 0);
       return;
     }
-    dollyCamera(-e.deltaY / 100, false);
-  }, { passive: false });
+    // The plain wheel is the slab, not the zoom (PyMOL's mouse: the wheel takes things away, zoom is Ctrl-wheel or a
+    // pinch). Rolling away from you cuts deeper. `deltaMode` 1 is lines, which some platforms report instead of pixels.
+    // Without WebGL there is no section plane (the 2D fallback has no depth buffer to cut), so the wheel keeps zooming.
+    if (!glReady) { dollyCamera(-e.deltaY / 100, false); return; }
+    const rolled = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    // Alt + wheel is the same plane seen from behind, so a slice of any thickness can be left standing.
+    if (e.altKey) slabBackCamera(-rolled / 100);
+    else slabCamera(-rolled / 100);
+  };
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  // The chip sits over the canvas; rolling the wheel while the pointer is on it must keep working.
+  document.getElementById('slabChip')?.addEventListener('wheel', onWheel, { passive: false });
 
   /**
    * Keyboard translation.
@@ -11439,7 +11734,102 @@ window.TitanScene = (() => {
     refreshRepresentation();
   }
 
+  /* ------------------------------------------------ appearance undo
+   *
+   * What the structure *looks like* — which atoms are hidden, the representation of the scene and of each atom, the colours —
+   * as opposed to where the camera is. Every command that changes it takes a snapshot first, so Undo works the same whether
+   * the change came from the menu, the command line or Knot: they all arrive here. The camera, the section plane and fog are
+   * views of the picture, not edits of it, and are not part of it.
+   *
+   * Whole-array copies, 5 bytes an atom, thirty deep: 15 MB for a hundred thousand atoms, and no diff logic to get wrong. */
+  const APPEARANCE_COMMAND_IDS = new Set([
+    'view.reset', 'view.isolate', 'view.show_only', 'view.hide', 'view.show_surroundings',
+    'representation.lines', 'representation.sticks', 'representation.ball_and_stick', 'representation.spheres',
+    'representation.backbone', 'representation.cartoon', 'representation.show_sticks', 'representation.hide_sticks',
+    'representation.label', 'representation.clear',
+    'color.element', 'color.chain', 'color.residue', 'color.role', 'color.bfactor', 'color.plddt', 'color.occupancy',
+    'color.charge', 'color.custom', 'color.reset',
+  ]);
+  const APPEARANCE_UNDO_DEPTH = 30;
+  const appearanceUndoStack = [];
+
+  function snapshotAppearance() {
+    if (!state.structure) return null;
+    return {
+      atoms: state.structure.atoms.length,
+      hidden: state.hidden ? state.hidden.slice() : null,
+      atomRepresentation: state.atomRepresentation ? state.atomRepresentation.slice() : null,
+      representation: state.representation,
+      colours: state.colours ? state.colours.slice() : null,
+      cartoonScheme: state.cartoonScheme,
+      // The ribbon's own colours, as drawn. Rebuilding the mesh gives the builder's colours, which are not what
+      // `recolourCartoon` writes, so the scheme alone does not bring a ribbon back to what it was.
+      cartoonColours: state.cartoonMesh && state.cartoonMesh.colour ? state.cartoonMesh.colour.slice() : null,
+    };
+  }
+
+  function restoreAppearance(snap) {
+    // A snapshot taken for another structure (the prepared/original toggle swaps it) must not be written onto this one.
+    if (!snap || !state.structure || snap.atoms !== state.structure.atoms.length) return false;
+    state.hidden = snap.hidden ? snap.hidden.slice() : null;
+    state.atomRepresentation = snap.atomRepresentation ? snap.atomRepresentation.slice() : null;
+    state.representation = snap.representation;
+    state.cartoonScheme = snap.cartoonScheme;
+    refreshRepresentation();
+    if (glReady) {
+      state.colours = snap.colours ? snap.colours.slice() : (state.baseColours ? state.baseColours.slice() : null);
+      if (state.colours) engine.setColours(state.colours);
+    }
+    const mesh = state.cartoonMesh;
+    if (glReady && mesh && mesh.colour && snap.cartoonColours && snap.cartoonColours.length === mesh.colour.length) {
+      mesh.colour.set(snap.cartoonColours);
+      engine.setCartoonColours(mesh.colour);
+    }
+    invalidate('style');
+    return true;
+  }
+
+  function undoAppearance() {
+    while (appearanceUndoStack.length) {
+      if (restoreAppearance(appearanceUndoStack.pop())) return true;
+    }
+    return false;
+  }
+
+  /** A new structure has its own atoms: nothing recorded for the old one can be restored onto it. */
+  function forgetAppearanceHistory() { appearanceUndoStack.length = 0; }
+
   function applyWorkspaceCommand(id, atoms, options) {
+    // Scene-level views first: they touch no atoms, so they are neither recorded nor undoable.
+    if (id === 'view.undo') return undoAppearance();
+    if (id === 'view.slab') {
+      if (!glReady) return false;                       // no depth buffer to cut in the 2D fallback
+      const given = options || {};
+      // `amount` is the front plane. `back` is the rear one and, left out, is left as it is (so `clip 40` does not undo
+      // a back plane that was set before it); `clip off` sends both as zero.
+      setSection(Number.isFinite(Number(given.amount)) ? Number(given.amount) : 0,
+                 given.back === undefined ? undefined : Number(given.back));
+      return true;
+    }
+    if (id === 'view.fog') {
+      if (!glReady) return false;
+      // A button has no value to give, so with none this is a switch.
+      const given = options || {};
+      engine.setFog({ enabled: given.enabled === undefined ? !engine.style.fogEnabled : !!given.enabled });
+      invalidate('style');
+      return true;
+    }
+
+    const before = APPEARANCE_COMMAND_IDS.has(id) ? snapshotAppearance() : null;
+    const applied = applyWorkspaceCommandNow(id, atoms, options);
+    if (applied && before) {
+      appearanceUndoStack.push(before);
+      if (appearanceUndoStack.length > APPEARANCE_UNDO_DEPTH) appearanceUndoStack.shift();
+    }
+    return applied;
+  }
+
+  function applyWorkspaceCommandNow(id, atoms, options) {
     if (!glReady && !state.structure) return false;
     const hidden = ensureHidden();
 
@@ -11453,9 +11843,10 @@ window.TitanScene = (() => {
       case 'view.reset':
         state.cameraTarget = null;
         state.cameraFocus = null;
+        state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
-        state.targetYaw = -0.34;
-        state.targetPitch = 0.16;
+        state.targetYaw = nearestTurn(-0.34, state.yaw);
+        state.targetPitch = nearestTurn(0.16, state.pitch);
         if (hidden) hidden.fill(0);
         state.representation = null;
         resetPan();
@@ -11659,9 +12050,17 @@ window.TitanScene = (() => {
     // molecule reads past its end and returns `undefined` for every channel.
     if (!state.baseColours || state.baseColours.length !== structure.atoms.length * 3) {
       const base = new Uint8Array(structure.atoms.length * 3);
-      for (let i = 0; i < structure.atoms.length; i++) {
-        const rgb = hexToRgb(structure.atoms[i].color);
-        base[i * 3] = rgb[0]; base[i * 3 + 1] = rgb[1]; base[i * 3 + 2] = rgb[2];
+      const decoded = state.geometry && state.geometry.colour;
+      if (decoded && decoded.length === base.length) {
+        // The geometry route carries its colours as one buffer and gives its atoms no `color` field. Reading the field
+        // here made `color reset` and `color element` paint everything the fallback grey instead of the colours the
+        // structure opened with.
+        base.set(decoded);
+      } else {
+        for (let i = 0; i < structure.atoms.length; i++) {
+          const rgb = hexToRgb(structure.atoms[i].color);
+          base[i * 3] = rgb[0]; base[i * 3 + 1] = rgb[1]; base[i * 3 + 2] = rgb[2];
+        }
       }
       state.baseColours = base;
       state.colours = base.slice();
@@ -12857,6 +13256,41 @@ window.TitanScene = (() => {
        * buckets: a face the lighting cannot reach has *no gradient*, so its
        * pixels pile into one bucket instead of spreading across several.
        */
+      /**
+       * The molecule's colour as the pixels say it: the mean of every pixel that is not background, and how much the
+       * colour varies from one pixel to the next (the standard deviation of red minus blue, 0..1). One pale tint over
+       * the whole surface has almost none; a surface wearing its atoms' colours has plenty.
+       */
+      getCanvasMeanColour: () => {
+        if (!glReady) return { available: false };
+        const shot = engine.debug.readPixels();
+        if (!shot) return { available: false };
+        const { pixels } = shot;
+        const bg = engine.style.background;
+        let n = 0, r = 0, g = 0, b = 0, d = 0, d2 = 0, alphaMin = 1;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const pr = pixels[i] / 255, pg = pixels[i + 1] / 255, pb = pixels[i + 2] / 255;
+          if (Math.abs(pr - bg[0]) + Math.abs(pg - bg[1]) + Math.abs(pb - bg[2]) < 0.06) continue;
+          alphaMin = Math.min(alphaMin, pixels[i + 3] / 255);
+          n++; r += pr; g += pg; b += pb;
+          const diff = pr - pb; d += diff; d2 += diff * diff;
+        }
+        if (!n) return { available: true, pixels: 0, r: 0, g: 0, b: 0, colourVariety: 0, alphaMin: 1, fromBackground: 0 };
+        const mean = d / n;
+        return {
+          available: true, pixels: n, r: 255 * r / n, g: 255 * g / n, b: 255 * b / n,
+          colourVariety: Math.sqrt(Math.max(d2 / n - mean * mean, 0)),
+          // The canvas's own opacity under the molecule (1 = nothing behind the page shows through), and how far the mean
+          // colour is from the background: the first must stay 1 however translucent the surface, the second must fall
+          // steadily as the surface gets more transparent.
+          alphaMin,
+          fromBackground: Math.abs(r / n - bg[0]) + Math.abs(g / n - bg[1]) + Math.abs(b / n - bg[2]),
+        };
+      },
+
+      /** Which surface is on screen: the built mesh, the screen-space preview, both (which is a bug), and the opacity. */
+      getSurfaceState: () => engine.debug && engine.debug.surfaceState ? engine.debug.surfaceState() : { available: false },
+
       getCanvasHistogram: () => {
         if (!glReady) return { available: false };
         const shot = engine.debug.readPixels();
@@ -13087,7 +13521,9 @@ window.TitanScene = (() => {
       // name in one object literal is silently shadowed by the later one. The
       // duplicate compiled, ran, returned undefined and moved nothing — which
       // read as five identical "different angles" in a capture.
-      setViewpoint: ({ yaw, pitch, zoom, pan } = {}) => {
+      setViewpoint: ({ yaw, pitch, zoom, pan, slab, slabBack } = {}) => {
+        if (slab !== undefined) state.slab = Math.max(0, Math.min(SLAB_MAX, Number(slab)));
+        if (slabBack !== undefined) state.slabBack = Math.max(0, Math.min(SLAB_MAX - state.slab, Number(slabBack)));
         if (yaw !== undefined) state.yaw = state.targetYaw = Number(yaw);
         if (pitch !== undefined) state.pitch = state.targetPitch = Number(pitch);
         if (zoom !== undefined) state.zoom = state.targetZoom = Number(zoom);
@@ -13745,15 +14181,18 @@ window.TitanScene = (() => {
         const dz = Number(params.dz) || 0;
         if (dx || dy) panCamera(dx, dy);
         if (dz) dollyCamera(dz, !!params.fine);
+        // `dslab` is the wheel's own step, so the shell's controls and a test cut exactly as a notch does.
+        if (Number(params.dslab)) slabCamera(Number(params.dslab));
         orbitEmit('camera_changed', cameraReport(), correlationId);
         return;
       }
 
       case 'reset_camera': {
         resetPan();
+        state.slab = 0; state.slabBack = 0;
         state.targetZoom = 1;
-        state.targetYaw = -0.34;
-        state.targetPitch = 0.16;
+        state.targetYaw = nearestTurn(-0.34, state.yaw);
+        state.targetPitch = nearestTurn(0.16, state.pitch);
         invalidate('camera');
         orbitEmit('camera_changed', cameraReport(), correlationId);
         return;
@@ -13801,8 +14240,13 @@ window.TitanScene = (() => {
           position: decode(payload.position),
           normal: decode(payload.normal),
           colour: decode(payload.color),
+          ao: payload.ao ? decode(payload.ao) : null,
+          atoms: payload.atom_index ? decode(payload.atom_index) : null,
           index: decode(payload.index),
         });
+        // Colours painted before the surface was built, or since: the surface starts from what the atoms look like now,
+        // not from what they looked like when the structure opened.
+        if (state.colours) engine.recolourMesh(state.colours);
         state.surfaceMesh = {
           vertices: payload.vertex_count,
           triangles: payload.triangle_count,

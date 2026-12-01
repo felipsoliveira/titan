@@ -15,6 +15,9 @@ dependencies = [
 [project.optional-dependencies]
 validation = ["parmed>=4.3"]
 ligands = ["rdkit>=2024.3"]
+# Remembering the model key in the system keychain (GNOME Keyring / KWallet / macOS / Windows). Without it the key is
+# kept for the session only.
+keychain = ["keyring>=25", "SecretStorage>=3.3; sys_platform == 'linux'"]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
 
 [project.scripts]
