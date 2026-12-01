@@ -62,7 +62,7 @@ VIEWS = {"focus": "view.focus", "zoom": "view.zoom_to", "center": "view.center",
 #: Commands that act on the scene and take no target. They must not be given the default spec "all".
 SCENE_COMMANDS = frozenset(("view.reset", "view.slab", "view.fog", "view.undo"))
 MAX_CLIP_PERCENT = 96          # the viewer never lets the plane reach the far side, so there is always something to bring back
-METRICS = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance"}
+METRICS = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance", "hbonds": "Hydrogen bonds"}
 ANALYSES = {"contacts": "contacts", "hbonds": "hydrogen_bonds", "clashes": "clashes"}
 
 HELP = {
@@ -89,6 +89,7 @@ HELP = {
     "rmsf": "rmsf [spec] [fit <spec> | nofit]   — per-atom fluctuation (alpha carbons) over the trajectory",
     "rg": "rg [spec]   — radius of gyration of the spec over the trajectory",
     "distance": "distance <spec> to <spec>   — distance between the centres of two groups over the trajectory",
+    "hbonds": "hbonds [spec]   — hydrogen bonds in this frame;  hbonds <spec> to <spec>   — how many join two groups, frame by frame, over the trajectory",
     "spec": "specs: /A  /A:10-15  :10-15,20  :12A  :ASP  protein nucleic ligand water ions all sel none · combine with & | ~ ( )",
 }
 
@@ -186,15 +187,15 @@ def _parse_analysis(verb: str, rest: list[str]) -> list[Call]:
 
 
 def _parse_metric(verb: str, rest: list[str]) -> list[Call]:
-    """rmsd/rmsf [spec] [fit <spec>|nofit] · rg [spec] · distance <spec> to <spec>."""
+    """rmsd/rmsf [spec] [fit <spec>|nofit] · rg [spec] · distance|hbonds <spec> to <spec>."""
     metric = verb.lower()
-    if metric == "distance":
+    if metric in ("distance", "hbonds"):
         words = [w.lower() for w in rest]
         if "to" not in words:
-            raise CommandError("distance between what? Write two groups: distance /B to ions (type help distance)")
+            raise CommandError(f"{metric} between what? Write two groups: {metric} /B to ions (type help {metric})")
         cut = words.index("to")
-        first, second = _spec(rest[:cut], "distance", required=True), _spec(rest[cut + 1:], "distance", required=True)
-        return [Call("trajectory_metric", {"metric": "distance", "spec": first, "spec_b": second})]
+        first, second = _spec(rest[:cut], metric, required=True), _spec(rest[cut + 1:], metric, required=True)
+        return [Call("trajectory_metric", {"metric": metric, "spec": first, "spec_b": second})]
     args: dict[str, Any] = {"metric": metric}
     words = list(rest)
     lowered = [w.lower() for w in words]
@@ -320,6 +321,8 @@ def _parse_statement(text: str) -> list[Call]:
         return [_viewer(command, _spec(rest, verb, required=verb != "view"))]
     if verb == "label":
         return [_viewer("representation.label", _spec(rest, "label"))]
+    if verb == "hbonds" and "to" in [w.lower() for w in rest]:
+        return _parse_metric(verb, rest)        # two groups: over the trajectory; one or none: this frame
     if verb in ANALYSES:
         return _parse_analysis(verb, rest)
     if verb in METRICS:

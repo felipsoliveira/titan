@@ -50,7 +50,7 @@ count.
 - `command_script` runs several command-line statements as one tool call (all parsed first, stopped at the first failure);
   a line may also hold several statements separated by `;`.
 - `clip` (front and back section planes) and `fog` as commands.
-- `trajectory_metric`: RMSD, RMSF, radius of gyration and a group distance over the loaded trajectory, with the fit and
+- `trajectory_metric`: RMSD, RMSF, radius of gyration and a group distance and the count of hydrogen bonds between two groups over the loaded trajectory, with the fit and
   the measured atoms stated in the result. The interface gets the whole series and draws it under the viewport; the model
   gets its first 200 values.
 
@@ -67,8 +67,6 @@ count.
 - Literature/RAG (Camada B of the master prompt). The copilot says it has none.
 - `expected_revision` conflict detection; a revision counter is returned. It would also need the interface's own
   selection changes to move the counter, which today only tool calls do.
-- H-bond series over a trajectory.
 - The OpenAI chat-completions and Anthropic adapters against the real APIs: they need an API key (an Anthropic
   subscription login cannot be used by a third-party app), and have only been run against local servers that mimic the
   documented wire format.
-- The cartoon is hollow where a section plane cuts it (no cap).

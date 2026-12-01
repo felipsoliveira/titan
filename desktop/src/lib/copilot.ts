@@ -44,7 +44,7 @@ export interface ViewerAction {
 
 /** One trajectory measurement, complete, for the chart. The model only ever sees its first values. */
 export interface SeriesResult {
-  metric: "rmsd" | "rmsf" | "rg" | "distance";
+  metric: "rmsd" | "rmsf" | "rg" | "distance" | "hbonds";
   title: string;
   unit: string;
   method: string;

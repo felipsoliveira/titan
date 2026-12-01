@@ -1071,15 +1071,15 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
         # Which atoms: the spec says which residues; `atoms` says which of their atoms.
         default_spec = "sel" if service.selection.atom_indices else "protein"
         spec = args.get("spec") or default_spec
-        if metric == "distance" and not args.get("spec_b"):
-            return failed("MISSING_GROUP", "a distance needs two groups: spec and spec_b")
-        if metric == "distance" and not args.get("spec"):
-            return failed("MISSING_GROUP", "a distance needs two groups: spec and spec_b")
+        between = metric in ("distance", "hbonds")
+        if between and not (args.get("spec") and args.get("spec_b")):
+            return failed("MISSING_GROUP", f"{'a distance' if metric == 'distance' else 'hydrogen bonds'} "
+                                           "needs two groups: spec and spec_b")
         group, problem = scene_atoms(spec)
         if problem:
             return problem
         second = None
-        if metric == "distance":
+        if between:
             second, problem = scene_atoms(args["spec_b"])
             if problem:
                 return problem
@@ -1160,6 +1160,13 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
             elif metric == "rg":
                 series = traj.radius_of_gyration(frames, atoms=measured,
                                                  masses=[top_atoms[i].mass for i in sorted(set(measured))])
+            elif metric == "hbonds":
+                polar = [i for i in range(n_top) if top_atoms[i].atomic_number in (7, 8, 16, 34)]
+                donors = {i: [p.idx for p in top_atoms[i].bond_partners if p.atomic_number == 1] for i in polar}
+                series = traj.hbond_series(
+                    frames, group_a=measured, group_b=second, polar=polar,
+                    hydrogens={k: v for k, v in donors.items() if v},
+                    bonds=[(b.atom1.idx, b.atom2.idx) for b in structure.bonds])
             else:
                 series = traj.distance_series(frames, group_a=measured, group_b=second)
         except ValueError as exc:
@@ -1170,8 +1177,9 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
         unit = series.unit
         per_atom = metric == "rmsf"
         sampled_frames = sorted({f[0] for f in frames})
-        label = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance"}[metric]
-        what = spec if metric != "distance" else f"{spec} to {args['spec_b']}"
+        label = {"rmsd": "RMSD", "rmsf": "RMSF", "rg": "Radius of gyration", "distance": "Distance",
+                 "hbonds": "Hydrogen bonds"}[metric]
+        what = f"{spec} to {args['spec_b']}" if between else spec
         labels = []
         if per_atom:
             for i in series.atoms:
@@ -1215,7 +1223,9 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
     register(Tool(
         "trajectory_metric",
         "Measure the loaded MD trajectory: metric='rmsd' (per frame, against the first sampled frame), 'rmsf' (per atom), "
-        "'rg' (radius of gyration, mass-weighted) or 'distance' (between the geometric centres of spec and spec_b). "
+        "'rg' (radius of gyration, mass-weighted), 'distance' (between the geometric centres of spec and spec_b) or "
+        "'hbonds' (how many hydrogen bonds join spec and spec_b, per frame; geometric criterion, with the D-H...A angle "
+        "when the topology has hydrogens, and the answer says which was used). "
         "`spec` is an atom spec (/B, :ASP, ligand, sel...); with none, the current selection, else the protein. "
         "`atoms` narrows which atoms of the spec are measured: heavy (default; all but hydrogens), backbone (N CA C O), "
         "ca (alpha carbons; the default for rmsf), all. For rmsd/rmsf the frames are first superposed on `fit_spec` "
@@ -1223,10 +1233,10 @@ def build_tools(ctx: Context) -> dict[str, Tool]:  # noqa: C901 - one flat regis
         "loop, and fit=false for no superposition. The answer carries the definition used and its limits: quote them. "
         "The full series is drawn in the interface; you receive the first values only.",
         {"type": "object", "required": ["metric"], "additionalProperties": False, "properties": {
-            "metric": {"type": "string", "enum": ["rmsd", "rmsf", "rg", "distance"]},
+            "metric": {"type": "string", "enum": ["rmsd", "rmsf", "rg", "distance", "hbonds"]},
             "spec": {"type": "string", "minLength": 1, "maxLength": 200},
             "spec_b": {"type": "string", "minLength": 1, "maxLength": 200,
-                       "description": "distance only: the second group"},
+                       "description": "distance and hbonds: the second group"},
             "fit_spec": {"type": "string", "minLength": 1, "maxLength": 200},
             "fit": {"type": "boolean"},
             "atoms": {"type": "string", "enum": ["heavy", "backbone", "ca", "all"]},
