@@ -14,7 +14,7 @@ import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
-import { backend, onBackendEvent, onBackendLog, startBackend } from "./lib/backend";
+import { backend, backendConfig, onBackendEvent, onBackendLog, startBackend } from "./lib/backend";
 import { OrbitClient, type OrbitEvent } from "./lib/orbit";
 import type {
   BackendEvent, ComponentView, DiagnosticRecord, ProjectView, RunRecord, StepId,
@@ -66,16 +66,6 @@ import { TrackingPanel, type TrackingState } from "./components/TrackingPanel";
 import type {
   ProtocolEntry, ProtocolView, StageView, TrajectoryEntry, TrajectoryManifest,
 } from "./lib/science";
-
-/**
- * Where the backend lives. Configuration rather than discovery: this machine
- * has five MD toolkit installations and several Python environments, and searching
- * `PATH` finds whichever came first. ADR 0001.
- */
-const BACKEND = {
-  python: "/home/girias/miniforge3/envs/titan/bin/python",
-  backendSrc: "/home/girias/projects/MDsimplify/backend/src",
-};
 
 const STEPS: StepId[] = ["inspect", "prepare", "parameterize", "build", "protocol"];
 
@@ -768,7 +758,7 @@ export default function App() {
           await onBackendLog((line) => setLogs((c) => [...c.slice(-400), line])),
         );
 
-        await startBackend(BACKEND);
+        await startBackend(await backendConfig());
         const hello = await backend.hello();
         if (cancelled) return;
         if (hello.protocol_version !== 1) {

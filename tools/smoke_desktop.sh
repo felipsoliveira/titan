@@ -77,6 +77,7 @@ timeout 300 env -i \
   DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
   XDG_RUNTIME_DIR="/run/user/$(id -u)" \
   WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+  ${TITAN_PYTHON:+TITAN_PYTHON="$TITAN_PYTHON"} ${TITAN_BACKEND_SRC:+TITAN_BACKEND_SRC="$TITAN_BACKEND_SRC"} \
   TITAN_SMOKE="{\"root\":\"$WORK/proj\",\"structure\":\"$WORK/input.pdb\",\"report\":\"$WORK/report.json\"}" \
   "$BINARY" > "$WORK/app.log" 2>&1
 STATUS=$?
