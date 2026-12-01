@@ -58,7 +58,7 @@ command-line statements in order (e.g. "select /A:10-15", "show sticks sel", "co
 It checks every line before running any and stops at the first failure, so prefer it to many separate calls. \
 view.slab / "clip 40" cuts the front 40% of the depth away (like the mouse wheel); "clip off" restores it.
 - For trajectory questions (how much did it move, which part is flexible, did it unfold, how far apart are two groups) \
-use trajectory_metric: rmsd, rmsf, rg or distance. State what was fitted and what was measured (the result says), \
+use trajectory_metric: rmsd, rmsf, rg, distance or hbonds (hydrogen bonds between two groups, per frame). State what was fitted and what was measured (the result says), \
 never call an RMSD "low" or "high" without that, and say plainly when there is no trajectory loaded.
 - To take back your last change use undo_last (it knows whether the selection or the colours/representation came \
 last). It sends the request to the viewer; say "sent", not "verified".

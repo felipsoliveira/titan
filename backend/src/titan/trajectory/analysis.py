@@ -286,3 +286,129 @@ def distance_series(frames: Iterable[Frame], *, group_a: Iterable[int], group_b:
             *(["no periodic box was available, so the raw distance is reported"] if periodic == 0 else []),
         ],
     )
+
+
+# ------------------------------------------------------------------------------- hydrogen bonds
+
+#: Same criterion as the static analysis (`workspace.analysis.hydrogen_bonds`), so a count over the trajectory and the bonds
+#: drawn on one frame agree: heavy-atom donor–acceptor within this distance; with hydrogens, H···A at most 1 Å less and the
+#: D–H···A angle at least `HBOND_ANGLE`.
+HBOND_DISTANCE = 3.5
+HBOND_ANGLE = 120.0
+#: Atoms this many bonds apart or fewer are intramolecular geometry, not an interaction (see the static analysis for the case
+#: that made this necessary: a residue's own backbone N and O sit 2.8 Å apart).
+HBOND_EXCLUDED_PATH = 3
+_ROW_CHUNK = 256
+
+
+def _within_bonds(bonds: Iterable[tuple[int, int]], sources: np.ndarray, depth: int) -> dict[int, set[int]]:
+    """For each source atom, every atom at most `depth` bonds away."""
+    neighbours: dict[int, set[int]] = {}
+    for i, j in bonds:
+        neighbours.setdefault(int(i), set()).add(int(j))
+        neighbours.setdefault(int(j), set()).add(int(i))
+    reached: dict[int, set[int]] = {}
+    for source in sources:
+        source = int(source)
+        seen, front = {source}, {source}
+        for _ in range(depth):
+            front = {n for atom in front for n in neighbours.get(atom, ())} - seen
+            seen |= front
+        seen.discard(source)
+        reached[source] = seen
+    return reached
+
+
+def hbond_series(
+    frames: Iterable[Frame], *, group_a: Iterable[int], group_b: Iterable[int], polar: Iterable[int],
+    hydrogens: "dict[int, list[int]] | None" = None, bonds: Iterable[tuple[int, int]] = (),
+    distance: float = HBOND_DISTANCE, angle: float = HBOND_ANGLE,
+) -> Series:
+    """How many hydrogen bonds join two atom groups, per frame.
+
+    `polar` is the set of N, O, S and Se atoms (the only ones that take part). `hydrogens` maps a donor to its hydrogens; when
+    it is given the angular criterion is used, otherwise only the heavy-atom distance, and the method says which. `bonds` lets
+    the pairs a few bonds apart be left out. A pair is counted once, and either atom of it may be the donor.
+    """
+    a = _indices("group A", group_a)
+    b = _indices("group B", group_b)
+    polar_set = {int(p) for p in polar}
+    a = np.asarray([i for i in a if int(i) in polar_set], dtype=int)
+    b = np.asarray([i for i in b if int(i) in polar_set], dtype=int)
+    donors = {int(k): [int(h) for h in v] for k, v in (hydrogens or {}).items() if v}
+    use_hydrogens = bool(donors)
+    h_limit = distance - 1.0
+    excluded = _within_bonds(bonds, np.union1d(a, b), HBOND_EXCLUDED_PATH) if a.size and b.size else {}
+    reach = int(max([*a.tolist(), *b.tolist(), *[h for v in donors.values() for h in v], 0]))
+
+    indices: list[int] = []
+    values: list[float] = []
+    periodic = 0
+    for index, coordinates, box in frames:
+        xyz = _coords(index, coordinates, reach)
+        cell = UnitCell.from_box(box) if box is not None else None
+        if cell is not None:
+            periodic += 1
+
+        def separation(p: np.ndarray, q: np.ndarray) -> np.ndarray:
+            delta = q - p
+            if cell is not None:
+                shape = delta.shape
+                delta = np.asarray(cell.minimum_image_with_shift(delta.reshape(-1, 3))[0]).reshape(shape)
+            return delta
+
+        found: set[tuple[int, int]] = set()
+        if a.size and b.size:
+            for start in range(0, a.size, _ROW_CHUNK):
+                rows = a[start:start + _ROW_CHUNK]
+                delta = separation(xyz[rows][:, None, :], xyz[b][None, :, :])
+                close = (delta * delta).sum(axis=2) <= distance * distance
+                for r, c in zip(*np.nonzero(close)):
+                    i, j = int(rows[r]), int(b[c])
+                    if i == j or j in excluded.get(i, ()):
+                        continue
+                    key = (min(i, j), max(i, j))
+                    if key in found:
+                        continue
+                    if use_hydrogens and not _donates(xyz, i, j, donors, separation, h_limit, angle) \
+                            and not _donates(xyz, j, i, donors, separation, h_limit, angle):
+                        continue
+                    found.add(key)
+        values.append(float(len(found)))
+        indices.append(int(index))
+
+    if not values:
+        raise ValueError("no frames were sampled")
+    mean, std, low, high = _stats(values)
+    return Series(
+        metric="hbonds",
+        method=(
+            (f"H···acceptor within {h_limit:g} Å and D–H···A above {angle:g}°" if use_hydrogens else
+             f"heavy-atom donor–acceptor pairs of N, O, S or Se within {distance:g} Å; no hydrogens, so the angular "
+             "criterion could not be applied")
+            + f", between {a.size} and {b.size} polar atoms"
+            + ("; minimum-image convention applied" if periodic else "; no periodic box")
+        ),
+        unit="bonds", frames=indices, values=values, mean=mean, std=std, minimum=low, maximum=high,
+        atom_count=int(a.size + b.size),
+        limitations=[
+            "this is a geometric criterion, not an energetic one",
+            *([] if use_hydrogens else ["without hydrogens donor and acceptor cannot be told apart: every polar pair in range counts"]),
+            "pairs three bonds apart or fewer are excluded as intramolecular geometry" if bonds else
+            "no bond list was given, so pairs a few bonds apart were not excluded",
+        ],
+    )
+
+
+def _donates(xyz, donor, acceptor, donors, separation, h_limit, angle) -> bool:
+    """Does one of `donor`'s hydrogens point at `acceptor` closely enough, and straight enough?"""
+    for hydrogen in donors.get(donor, ()):
+        to_acceptor = separation(xyz[hydrogen], xyz[acceptor])
+        if float(np.sqrt((to_acceptor ** 2).sum())) > h_limit:
+            continue
+        to_donor = separation(xyz[hydrogen], xyz[donor])
+        cosine = float((to_donor * to_acceptor).sum()
+                       / max(np.linalg.norm(to_donor) * np.linalg.norm(to_acceptor), 1e-12))
+        if np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))) >= angle:
+            return True
+    return False
