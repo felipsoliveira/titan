@@ -32,10 +32,13 @@ isosurface curves *into* the crevice exactly as a rolled probe would.
 **Where this goes beyond the default elsewhere.** ChimeraX's default grid is
 0.5 Å; this defaults to 0.4 and interpolates vertices along the crossing edges
 rather than snapping them to the grid, so the effective resolution is finer
-again. Normals come from the distance field's own gradient, sampled at the
-vertex, so shading is smooth independently of the spacing. And the mesh gets a
-few Taubin passes, which remove the residual grid signature without shrinking
-the surface the way a plain Laplacian would.
+again. The distance field is blurred a little (`FIELD_SMOOTHING`) before it is
+cut, because it is exact only at voxel centres and its contour carries the
+grid's signature, and the mesh gets a few Taubin passes, which remove what is
+left without shrinking the surface the way a plain Laplacian would. Normals are
+those of the mesh that is drawn (area-weighted, oriented out of the molecule
+and relaxed over the one-ring), not the field's raw gradient, which is what made
+the lighting speckle.
 
 **What it costs, stated rather than discovered.** A mesh is memory proportional
 to the surface area, and this says so before it builds one: `estimate` reports
@@ -76,6 +79,11 @@ MIN_OCCLUSION_BYTE = 56
 #: Past this many vertices the number of rays is cut, so a whole-complex surface does not trade minutes for shading.
 OCCLUSION_FULL_QUALITY_VERTICES = 400_000
 
+#: The distance field is exact only at voxel centres, so its iso-contour carries the grid's signature (a faint lattice of bumps
+#: that the lighting turns into texture). Blurring the field by this many voxels before the surface is cut removes it; at 0.6 the
+#: surface moves by well under a tenth of an ångström on average.
+FIELD_SMOOTHING = 0.6
+
 #: Ceilings. Both are refusals with a number rather than a freeze.
 MAX_SURFACE_ATOMS = 60_000
 MAX_GRID_CELLS = 220_000_000
@@ -93,7 +101,7 @@ class SurfaceMesh(BaseModel):
     triangle_count: int = 0
 
     position: Buffer | None = None    # f32, 3 per vertex
-    normal: Buffer | None = None      # f32, 3 per vertex, from the field gradient
+    normal: Buffer | None = None      # f32, 3 per vertex, unit, pointing out of the molecule
     color: Buffer | None = None       # u8, 3 per vertex
     #: The scene atom nearest each vertex, so the surface can be coloured by
     #: anything an atom can be coloured by, and clicking it can select.
@@ -217,6 +225,7 @@ def build_surface(
     probe: float = PROBE_RADIUS,
     spacing: float = DEFAULT_SPACING,
     smoothing: int = 3,
+    field_smoothing: float = FIELD_SMOOTHING,
     cancel=None,
 ) -> SurfaceMesh:
     """Build the surface. See the module docstring for the construction."""
@@ -240,7 +249,7 @@ def build_surface(
         )
         return mesh
 
-    from titan.workspace.marching import marching_cubes, taubin_smooth
+    from titan.workspace.marching import marching_cubes, relaxed_vertex_normals, taubin_smooth
 
     px = np.asarray(xs, dtype=np.float64)
     py = np.asarray(ys, dtype=np.float64)
@@ -329,6 +338,8 @@ def build_surface(
     if cancel is not None:
         cancel.raise_if_cancelled()
 
+    if field_smoothing and field_smoothing > 0:
+        field = ndimage.gaussian_filter(field, field_smoothing)
     gradient = np.gradient(field, spacing)
     vertices, faces, normals = marching_cubes(
         field.astype(np.float64), level, spacing, low, gradient=gradient,
@@ -352,6 +363,10 @@ def build_surface(
     # element, chain or role without being rebuilt, and a click can select.
     # Ambient occlusion from the same grid. The molecule is what the field says is inside the contour.
     solid = (field > level) if kind == "ses" else (field < level)
+    # Out of the molecule, as the contract says. The gradient of the SES field points *into* the molecule (the field falls
+    # toward the atoms' probe-free side), and the viewer's two-sided shading hid it. Decided from the grid, vertex by vertex.
+    normals = _outward(vertices, normals, solid, low, spacing)
+    normals = relaxed_vertex_normals(vertices, faces, normals)
     occlusion = _vertex_occlusion(vertices, normals, solid, low, spacing)
 
     nearest = _nearest_atom(np.stack([px, py, pz], axis=1), vertices, grown, spacing)
@@ -387,8 +402,9 @@ def build_surface(
         "ambient occlusion is baked per vertex: rays leave each vertex through the hemisphere above it and darken it by "
         f"how soon they meet the molecule, within {OCCLUSION_REACH:g} Å",
         f"grid {int(dims[0])}×{int(dims[1])}×{int(dims[2])} at {spacing:g} Å",
-        "normals are the distance field's gradient sampled at each vertex, not "
-        "the triangles' — shading is smooth independently of the spacing",
+        "normals belong to the mesh that is drawn: area-weighted, pointing out of the "
+        "molecule, and relaxed over each vertex's neighbours, so the lighting follows "
+        "the geometry instead of the grid",
     ]
     if kind == "ses":
         mesh.notes.append(
@@ -403,6 +419,30 @@ def build_surface(
 
     mesh.elapsed_seconds = round(time.monotonic() - started, 3)
     return mesh
+
+
+def _outward(vertices, normals, solid, low, spacing):
+    """Flip every normal that points into the molecule, judged by what the grid holds just outside the vertex."""
+    import numpy as np
+
+    vertices = np.asarray(vertices, dtype=np.float64)
+    normals = np.asarray(normals, dtype=np.float64)
+    dims = np.array(solid.shape)
+
+    def blocked(points):
+        cell = np.floor((points - low) / spacing + 0.5).astype(np.int64)
+        inside = np.all((cell >= 0) & (cell < dims), axis=-1)
+        cell = np.clip(cell, 0, dims - 1)
+        return solid[cell[..., 0], cell[..., 1], cell[..., 2]] & inside
+
+    ahead = blocked(vertices + normals * (1.6 * spacing))
+    behind = blocked(vertices - normals * (1.6 * spacing))
+    flip = ahead & ~behind                       # solid in front and open behind: the normal points into the molecule
+    # Where the grid cannot tell (both or neither side), the majority of the mesh decides, which is right for a closed shell.
+    undecided = ahead == behind
+    majority_in = flip.sum() > (~flip & ~undecided).sum()
+    flip = np.where(undecided, majority_in, flip)
+    return np.where(flip[:, None], -normals, normals).astype(np.float32)
 
 
 def _vertex_occlusion(vertices, normals, solid, low, spacing, *, rays=OCCLUSION_RAYS, reach=OCCLUSION_REACH):

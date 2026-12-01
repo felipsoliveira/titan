@@ -363,3 +363,32 @@ def taubin_smooth(vertices, faces, passes: int = 4, lam: float = 0.5, mu: float 
             np.add.at(neighbours, edges[:, 0], current[edges[:, 1]])
             current = current + factor * (neighbours / counts - current)
     return current.astype(np.float32)
+
+
+def relaxed_vertex_normals(vertices, faces, reference, passes: int = 2):
+    """Vertex normals of the mesh that is actually drawn: area-weighted, oriented like `reference`, then relaxed.
+
+    The field's own gradient is what the mesh was cut from, and it carries the grid's signature: neighbouring vertices
+    disagree by several degrees, which the lighting shows as a speckle. Normals computed from the final geometry agree with
+    it by construction, and a couple of passes of averaging over the one-ring take out what is left of the triangulation.
+    `reference` only decides which of the two directions is "out": the mesh is consistently wound, so one vote is enough.
+    """
+    vertices = np.asarray(vertices, dtype=np.float64)
+    faces = np.asarray(faces)
+    a, b, c = vertices[faces[:, 0]], vertices[faces[:, 1]], vertices[faces[:, 2]]
+    face = np.cross(b - a, c - a)
+    normals = np.zeros_like(vertices)
+    for k in range(3):
+        np.add.at(normals, faces[:, k], face)
+    if (normals * np.asarray(reference, dtype=np.float64)).sum() < 0:
+        normals = -normals
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]],
+                            faces[:, [1, 0]], faces[:, [2, 1]], faces[:, [0, 2]]], axis=0)
+    for _ in range(max(passes, 0)):
+        around = np.zeros_like(normals)
+        np.add.at(around, edges[:, 0], normals[edges[:, 1]])
+        normals = normals + around / np.maximum(np.bincount(edges[:, 0], minlength=len(normals)), 1)[:, None]
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    return normals.astype(np.float32)

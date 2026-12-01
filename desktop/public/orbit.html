@@ -2061,6 +2061,7 @@ void main() {
 
   const MESH_VERT = `#version 300 es
   precision highp float;
+  invariant gl_Position;   // the translucent surface draws twice (depth, then colour) and the second keeps what is EQUAL
 
   layout(location = 0) in vec3 position;
   layout(location = 1) in vec3 normal;
@@ -2168,7 +2169,12 @@ void main() {
     float grey = dot(lit, vec3(0.299, 0.587, 0.114));
     lit = clamp(mix(vec3(grey), lit, 1.32), 0.0, 1.0);
 
-    fragColour = vec4(lit, uOpacity);
+    // Glass is clearer where you look straight through it and denser at the rim, where the line of sight runs along the
+    // surface. A flat alpha makes a translucent surface a uniform fog; this keeps the silhouette readable at low opacity.
+    float rimEdge = pow(1.0 - max(dot(normal, view), 0.0), 2.0);
+    float coverage = uOpacity >= 0.999 ? 1.0 : mix(uOpacity, min(1.0, uOpacity * 1.6 + 0.12), rimEdge);
+
+    fragColour = vec4(lit, coverage);
   }`;
 
   const LINE_VERT = `#version 300 es
@@ -3500,8 +3506,12 @@ void main() {
         gl.disable(gl.BLEND);
       } else {
         gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        // Colour blends by the source alpha; the canvas's own alpha must not. With the plain two-argument blend a pixel
+        // painted at alpha 0.5 left the canvas at 0.75, the page showed through it, and translucent surfaces changed
+        // colour abruptly against the window behind them.
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       }
+      if (state.colourless) gl.colorMask(false, false, false, false);
       if (state.cull) {
         gl.enable(gl.CULL_FACE);
         gl.cullFace(state.cull);
@@ -4289,9 +4299,20 @@ void main() {
         indexCount: scene.meshIndexCount,
         opacity: style.surfaceOpacity,
       });
+      if (translucent) {
+        // One layer, not however many the triangles happen to stack. Drawn in index order, a pocket's far wall and its
+        // near wall blend in whichever order they came, which is the blotchy, banded look a translucent surface had.
+        // So the surface first writes depth alone, and the colour pass then keeps only the fragments at that depth: the
+        // nearest layer, blended once over what is behind it.
+        beginPass({ cull: gl.BACK, colourless: true, blend: false });
+        gl.drawElements(gl.TRIANGLES, scene.meshIndexCount, gl.UNSIGNED_INT, 0);
+        beginPass({ cull: gl.BACK, depthMask: false });
+        gl.depthFunc(gl.EQUAL);
+      }
       gl.drawElements(gl.TRIANGLES, scene.meshIndexCount, gl.UNSIGNED_INT, 0);
       metrics.drawCalls++;
       metrics.trianglesDrawn += scene.meshIndexCount / 3;
+      if (translucent) { gl.depthFunc(gl.LEQUAL); gl.colorMask(true, true, true, true); }
       gl.bindVertexArray(null);
     }
 
@@ -4894,8 +4915,12 @@ void main() {
       setSurface(options) {
         pickFresh = false;
         const wanted = options.enabled !== false;
-        if (!wanted && style.showSurface) releaseSurfaceTargets();
-        style.showSurface = wanted && !!surfaceDepthProgram;
+        // A built mesh *is* the surface. The preview is for selections too large to mesh, and drawing it as well put a
+        // second, different surface over the real one: the Scene panel's opacity slider sends `enabled: true` with every
+        // change, which is what made moving it look so wrong.
+        const preview = wanted && scene.meshIndexCount === 0;
+        if (!preview && style.showSurface) releaseSurfaceTargets();
+        style.showSurface = preview && !!surfaceDepthProgram;
         if (options.probe !== undefined) style.surfaceProbe = Number(options.probe);
         if (options.opacity !== undefined) style.surfaceOpacity = Number(options.opacity);
         if (options.smoothing !== undefined) {
@@ -5299,6 +5324,9 @@ void main() {
        * out afterwards.
        */
       debug: {
+        surfaceState() {
+          return { available: true, mesh: scene.meshIndexCount > 0, preview: !!style.showSurface, opacity: style.surfaceOpacity };
+        },
         /** Record every pass of the next frames. Returns the previous flag. */
         tracePasses(on) {
           const was = trace.on;
@@ -13239,20 +13267,29 @@ window.TitanScene = (() => {
         if (!shot) return { available: false };
         const { pixels } = shot;
         const bg = engine.style.background;
-        let n = 0, r = 0, g = 0, b = 0, d = 0, d2 = 0;
+        let n = 0, r = 0, g = 0, b = 0, d = 0, d2 = 0, alphaMin = 1;
         for (let i = 0; i < pixels.length; i += 4) {
           const pr = pixels[i] / 255, pg = pixels[i + 1] / 255, pb = pixels[i + 2] / 255;
           if (Math.abs(pr - bg[0]) + Math.abs(pg - bg[1]) + Math.abs(pb - bg[2]) < 0.06) continue;
+          alphaMin = Math.min(alphaMin, pixels[i + 3] / 255);
           n++; r += pr; g += pg; b += pb;
           const diff = pr - pb; d += diff; d2 += diff * diff;
         }
-        if (!n) return { available: true, pixels: 0, r: 0, g: 0, b: 0, colourVariety: 0 };
+        if (!n) return { available: true, pixels: 0, r: 0, g: 0, b: 0, colourVariety: 0, alphaMin: 1, fromBackground: 0 };
         const mean = d / n;
         return {
           available: true, pixels: n, r: 255 * r / n, g: 255 * g / n, b: 255 * b / n,
           colourVariety: Math.sqrt(Math.max(d2 / n - mean * mean, 0)),
+          // The canvas's own opacity under the molecule (1 = nothing behind the page shows through), and how far the mean
+          // colour is from the background: the first must stay 1 however translucent the surface, the second must fall
+          // steadily as the surface gets more transparent.
+          alphaMin,
+          fromBackground: Math.abs(r / n - bg[0]) + Math.abs(g / n - bg[1]) + Math.abs(b / n - bg[2]),
         };
       },
+
+      /** Which surface is on screen: the built mesh, the screen-space preview, both (which is a bug), and the opacity. */
+      getSurfaceState: () => engine.debug && engine.debug.surfaceState ? engine.debug.surfaceState() : { available: false },
 
       getCanvasHistogram: () => {
         if (!glReady) return { available: false };

@@ -326,7 +326,10 @@ try {
 } finally {
   if (ws) try { ws.close(); } catch { /* closing anyway */ }
   chrome.kill("SIGKILL");
-  await rm(profile, { recursive: true, force: true });
+  // Chrome may still be flushing into its profile for a moment after the kill; a plain `rm` then fails with ENOTEMPTY
+  // after the verdict is already in, and the run reads as having produced nothing.
+  await sleep(400);
+  await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }).catch(() => {});
 }
 report.ok = report.steps.every((s) => s.ok);
 console.log(JSON.stringify(report, null, 2));
