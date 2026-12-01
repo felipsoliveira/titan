@@ -2162,6 +2162,12 @@ void main() {
     lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
     lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 1.05));
 
+    // The tone curve lifts the dark channels and the fill and sky light are added in a bluish white, so a pure red came
+    // out pink and every surface read as grey. Putting back some of the saturation that the pipeline took out is what
+    // makes the atoms' colours legible on the surface.
+    float grey = dot(lit, vec3(0.299, 0.587, 0.114));
+    lit = clamp(mix(vec3(grey), lit, 1.32), 0.0, 1.0);
+
     fragColour = vec4(lit, uOpacity);
   }`;
 
@@ -3423,10 +3429,10 @@ void main() {
       //: upward and everything saturates; a mid tone keeps both the shadow and
       //: the highlight on the curve.
       surfaceTint: [0.66, 0.70, 0.78],
-      surfaceTintAmount: 0.18,
+      surfaceTintAmount: 0.10,
       //: One colour for the whole surface. On by default: the shape is what a
       //: surface is for, and per-element colouring makes it harder to read.
-      surfaceUniformColour: true,
+      surfaceUniformColour: false,
       // Cartoon/tube thickness, in ångström. A polyline has no thickness at
       // all, which is why the old "cartoon" read as a wire.
       traceRadius: 0.42,
@@ -4647,6 +4653,27 @@ void main() {
         gl.bindBuffer(gl.ARRAY_BUFFER, buffers.colour);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, colours);
         if (scene.bondCount) this.rebuildBonds();
+        this.recolourMesh(colours);
+        return true;
+      },
+
+      /**
+       * The surface follows the atoms' colours, so `color red :ASP` reddens the surface over those residues the way it
+       * does in PyMOL and ChimeraX. Each vertex knows its nearest atom (`meshAtoms`, sent by the backend), and its colour
+       * is that atom's. Written only to the one buffer; nothing is rebuilt.
+       */
+      recolourMesh(colours) {
+        const atoms = scene.meshAtoms;
+        if (!atoms || !scene.meshIndexCount || !colours) return false;
+        const out = new Uint8Array(atoms.length * 3);
+        for (let v = 0; v < atoms.length; v++) {
+          const a = atoms[v] * 3;
+          if (a + 2 >= colours.length) continue;
+          out[v * 3] = colours[a]; out[v * 3 + 1] = colours[a + 1]; out[v * 3 + 2] = colours[a + 2];
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.meshColour);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, out);
+        pickFresh = false;
         return true;
       },
 
@@ -4669,9 +4696,11 @@ void main() {
         pickFresh = false;
         if (!mesh || !mesh.index || !mesh.index.length) {
           scene.meshIndexCount = 0;
+          scene.meshAtoms = null;
           meshBytesLive = 0;
           return 0;
         }
+        scene.meshAtoms = mesh.atoms && mesh.atoms.length === mesh.position.length / 3 ? mesh.atoms : null;
         upload(buffers.meshPosition, mesh.position);
         upload(buffers.meshNormal, mesh.normal);
         upload(buffers.meshColour, mesh.colour);
@@ -13199,6 +13228,32 @@ window.TitanScene = (() => {
        * buckets: a face the lighting cannot reach has *no gradient*, so its
        * pixels pile into one bucket instead of spreading across several.
        */
+      /**
+       * The molecule's colour as the pixels say it: the mean of every pixel that is not background, and how much the
+       * colour varies from one pixel to the next (the standard deviation of red minus blue, 0..1). One pale tint over
+       * the whole surface has almost none; a surface wearing its atoms' colours has plenty.
+       */
+      getCanvasMeanColour: () => {
+        if (!glReady) return { available: false };
+        const shot = engine.debug.readPixels();
+        if (!shot) return { available: false };
+        const { pixels } = shot;
+        const bg = engine.style.background;
+        let n = 0, r = 0, g = 0, b = 0, d = 0, d2 = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const pr = pixels[i] / 255, pg = pixels[i + 1] / 255, pb = pixels[i + 2] / 255;
+          if (Math.abs(pr - bg[0]) + Math.abs(pg - bg[1]) + Math.abs(pb - bg[2]) < 0.06) continue;
+          n++; r += pr; g += pg; b += pb;
+          const diff = pr - pb; d += diff; d2 += diff * diff;
+        }
+        if (!n) return { available: true, pixels: 0, r: 0, g: 0, b: 0, colourVariety: 0 };
+        const mean = d / n;
+        return {
+          available: true, pixels: n, r: 255 * r / n, g: 255 * g / n, b: 255 * b / n,
+          colourVariety: Math.sqrt(Math.max(d2 / n - mean * mean, 0)),
+        };
+      },
+
       getCanvasHistogram: () => {
         if (!glReady) return { available: false };
         const shot = engine.debug.readPixels();
@@ -14149,8 +14204,12 @@ window.TitanScene = (() => {
           normal: decode(payload.normal),
           colour: decode(payload.color),
           ao: payload.ao ? decode(payload.ao) : null,
+          atoms: payload.atom_index ? decode(payload.atom_index) : null,
           index: decode(payload.index),
         });
+        // Colours painted before the surface was built, or since: the surface starts from what the atoms look like now,
+        // not from what they looked like when the structure opened.
+        if (state.colours) engine.recolourMesh(state.colours);
         state.surfaceMesh = {
           vertices: payload.vertex_count,
           triangles: payload.triangle_count,
